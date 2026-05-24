@@ -1,0 +1,38 @@
+{
+  "summary": "Full backend + frontend testing of ORB Strategy Lab. Backend: 18/18 pytest passed covering health, status, instruments, config CRUD + validation, signal structure (6 reasons + 5 indicators + ATM strike multiple validation), start/stop, backtest (NIFTY/SENSEX/invalid), trades + filters, daily stats, login error paths. Frontend: Dashboard, Backtest, Config, Journal all load and work. Instrument toggle, theme toggle, paper banner, signal panel with green/red filter checks, backtest charts, config persistence, journal filters & export all verified.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Journal", "issues": ["Uses browser's native date picker (input type='date') for j-from / j-to instead of a shadcn Calendar/Popover component — looks inconsistent with rest of the dark UI"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_orb_backend.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Optional: replace browser-default date inputs on Journal page with shadcn Calendar+Popover for visual consistency",
+    "Optional: align data-testid naming convention — request mentioned 'bt-run-btn', 'cfg-save-btn', 'j-export-csv' but actual ids are 'bt-run', 'cfg-save', 'j-export'. Either is fine, just be aware for future tests."
+  ],
+  "critical_code_review_comments": [
+    "server.py:295 uses deprecated @app.on_event('startup'/'shutdown') — Pydantic/FastAPI now recommend lifespan handlers. Works fine, but warning-prone on newer FastAPI.",
+    "server.py POST /login swallows broad Exception with bare message — okay for paper-mode UX, but ensure no secret leaks into error string.",
+    "stats/daily groups by (date, instrument) but treats every non-positive pnl as a loss (pnl==0 counted as loss). Consider strict win/loss/scratch separation.",
+    "Config GET returns kite_api_secret masked — good. However POST /config persists kite_api_secret in plain Mongo doc; consider env-only or encrypted at rest if deployed."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_orb_backend.py (new)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "N/A — app has no auth. Kite Connect creds optional; paper mode active by default.",
+  "seed_data_creation": "None. Config was mutated (active_instrument switched and capital set to 250000) and switched back to NIFTY 50 at end of tests.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend regression at /app/backend/tests/test_orb_backend.py uses BASE_URL=REACT_APP_BACKEND_URL and {success,data,error} envelope. To rerun: pytest /app/backend/tests/test_orb_backend.py -v --junitxml=/app/test_reports/pytest/pytest_results.xml. Frontend testids cheat-sheet: instrument-toggle-nifty-50, instrument-toggle-sensex, theme-toggle, paper-badge, paper-banner, market-state, connection-status, vix-chip, signal-panel, nav-{dashboard|backtest|config|journal}, bt-{inst-nifty-50,inst-sensex,ema,vol,adx,vix,sl,tp,maxtrades,capital,period,regime,run}, cfg-{inst-nifty-50,inst-sensex,api-key,api-secret,open-login,request-token,gen-token,ema,vol,adx,vix,sl,tp,entry-start,entry-end,hard-exit,capital,risk,maxtrades,dailyloss,lotsize,calc-pertrade,calc-daily,paper-toggle,save}, j-{from,to,instrument,export,metric-total,metric-pnl}.",
+  "rca_of_the_issue": "No bugs found. The 'Not connected to Zerodha' info card and 'Not connected' pill in StatusBar are expected paper-mode behaviour (no Kite API key set)."
+}

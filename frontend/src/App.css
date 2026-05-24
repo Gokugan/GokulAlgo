@@ -1,34 +1,41 @@
-.App-logo {
-    height: 40vmin;
-    pointer-events: none;
+/* App-level layout overrides */
+.App { min-height: 100vh; }
+
+/* Sidebar nav active state */
+.nav-item-active {
+    background: hsl(var(--surface-hover));
+    color: hsl(var(--foreground));
+    border-left: 2px solid #4B8BF5;
+}
+.nav-item {
+    border-left: 2px solid transparent;
+    transition: background-color 0.15s, color 0.15s;
+}
+.nav-item:hover {
+    background: hsl(var(--surface-hover));
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    .App-logo {
-        animation: App-logo-spin infinite 20s linear;
-    }
+/* Card grid */
+.metric-card {
+    background: hsl(var(--surface));
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    padding: 16px;
 }
 
-.App-header {
-    background-color: #0f0f10;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    font-size: calc(10px + 2vmin);
-    color: white;
+/* Pill button */
+.pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 11px; font-weight: 600;
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--surface));
 }
 
-.App-link {
-    color: #61dafb;
+/* Status dot */
+.dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
 }
-
-@keyframes App-logo-spin {
-    from {
-        transform: rotate(0deg);
-    }
-    to {
-        transform: rotate(360deg);
-    }
-}
+.dot.green { background: #00C07F; box-shadow: 0 0 8px #00C07F66; }
+.dot.red { background: #E85B5B; box-shadow: 0 0 8px #E85B5B66; }
+.dot.amber { background: #F5A623; }
