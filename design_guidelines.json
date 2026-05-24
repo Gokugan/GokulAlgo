@@ -1,0 +1,114 @@
+{
+  "theme": "dark_and_light",
+  "default_theme": "dark",
+  "archetype": "Archetype 4 (Swiss & High-Contrast) tailored for Trading Terminal",
+  "mood": "Command-center, high-density, precise, objective, actionable",
+  "colors": {
+    "dark": {
+      "background": "#0F1117",
+      "surface": "#1A1D27",
+      "surface_hover": "#262B3D",
+      "border": "#2E364F",
+      "text_primary": "#F8FAFC",
+      "text_secondary": "#94A3B8"
+    },
+    "light": {
+      "background": "#FFFFFF",
+      "surface": "#F8FAFC",
+      "surface_hover": "#F1F5F9",
+      "border": "#E2E8F0",
+      "text_primary": "#0F1117",
+      "text_secondary": "#475569"
+    },
+    "brand": {
+      "primary": "#4B8BF5",
+      "primary_hover": "#3B76D6",
+      "accent": "#F5A623",
+      "profit": "#00C07F",
+      "profit_bg": "rgba(0, 192, 127, 0.1)",
+      "loss": "#E85B5B",
+      "loss_bg": "rgba(232, 91, 91, 0.1)",
+      "neutral_badge": "#4B8BF5"
+    }
+  },
+  "typography": {
+    "rules": {
+      "headings": "Use IBM Plex Sans for technical authority. Never use Inter for main dashboard headings.",
+      "body": "Use Inter for highly legible, compact UI elements.",
+      "numbers": "Use JetBrains Mono for ALL financial figures, P&L, timestamps, and order prices to ensure tabular alignment.",
+      "tracking": "Use tracking-tight for headings and tracking-[0.15em] for uppercase labels."
+    },
+    "font_families": {
+      "heading": "'IBM Plex Sans', sans-serif",
+      "body": "'Inter', sans-serif",
+      "mono": "'JetBrains Mono', monospace"
+    },
+    "hierarchy": {
+      "h1": "text-3xl font-bold tracking-tight",
+      "h2": "text-xl font-semibold tracking-tight",
+      "h3": "text-lg font-medium",
+      "body": "text-sm",
+      "metric_large": "text-3xl font-mono font-bold tracking-tighter",
+      "metric_small": "text-sm font-mono font-semibold",
+      "label": "text-[10px] uppercase tracking-widest text-secondary font-semibold"
+    }
+  },
+  "layout": {
+    "strategy": "The Control Room Grid",
+    "container": "max-w-[1280px] mx-auto",
+    "sidebar": "w-[220px] fixed h-screen border-r border-border bg-surface",
+    "main_content": "ml-[220px] min-h-screen pb-10",
+    "grid": {
+      "base": "grid grid-cols-1 md:grid-cols-4 lg:grid-cols-12 gap-4",
+      "spans": {
+        "metric_card": "col-span-3",
+        "chart_primary": "col-span-12 lg:col-span-8",
+        "feed_sidebar": "col-span-12 lg:col-span-4"
+      }
+    },
+    "spacing": "Tight padding (p-4 or p-6) to maximize data density. No generous marketing spacing here."
+  },
+  "surfaces": {
+    "card": "bg-surface border border-border rounded-md shadow-sm",
+    "header": "bg-background/90 backdrop-blur-md border-b border-border sticky top-0 z-40 h-14 flex items-center px-6",
+    "table": {
+      "wrapper": "w-full text-sm",
+      "header_cell": "px-4 py-3 border-b border-border text-xs font-medium uppercase text-secondary",
+      "row": "border-b border-border/50 hover:bg-surface_hover transition-colors",
+      "cell": "px-4 py-3 font-mono"
+    }
+  },
+  "components": {
+    "badges": {
+      "ce": "bg-[#00C07F]/10 text-[#00C07F] border border-[#00C07F]/20 rounded-sm px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase",
+      "pe": "bg-[#E85B5B]/10 text-[#E85B5B] border border-[#E85B5B]/20 rounded-sm px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase",
+      "neutral": "bg-surface_hover text-text_secondary border border-border rounded-sm px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase"
+    },
+    "metric_card": "flex flex-col gap-1 p-4 bg-surface border border-border rounded-md",
+    "charts": "Recharts wrapper must have responsive container. Grid lines should be #2E364F (dark) or #E2E8F0 (light). Use #4B8BF5 for equity curves.",
+    "buttons": "rounded-md text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1 focus:ring-offset-background"
+  },
+  "motion": {
+    "rules": "Utilitarian motion. Only hover transitions and subtle active states. No bounce or parallax.",
+    "transition": "transition-colors duration-200"
+  },
+  "media": {
+    "images": [
+      {
+        "category": "background",
+        "description": "Abstract dark mode trading terminal background texture, deep space black (#0F1117) with subtle grid, to be used for empty states or login screens at low opacity.",
+        "url": "https://static.prod-images.emergentagent.com/jobs/4934f859-ac32-4c70-9399-66be67fb46d8/images/03d2f1c31f115ed393c3076d4b3a9ba1918453aa139038556f18ce96a7712f26.png"
+      }
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Install and use 'lucide-react' for all iconography.",
+    "Use Shadcn UI components but override the default rounding (rounded-xl) to 'rounded-md' for a sharper, trading terminal aesthetic.",
+    "Implement Indian Rupees formatting using Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).",
+    "Numbers indicating Profit MUST use color '#00C07F' and Loss MUST use '#E85B5B'. Append +/- signs strictly.",
+    "Ensure 'Paper trading mode' is clearly visible in the top header as an active amber badge (#F5A623).",
+    "Do NOT use transparent backgrounds for data cards/widgets. Stick to solid 'bg-surface' to maintain contrast.",
+    "All interactive elements (buttons, nav links, tabs, form inputs) MUST have descriptive 'data-testid' attributes (e.g., 'data-testid=\"start-strategy-button\"').",
+    "Integrate the dark/light toggle in the header, defaulting to dark mode."
+  ]
+}
