@@ -1,0 +1,37 @@
+{
+  "summary": "Phase 2 'institutional-grade backtest' fully tested end-to-end. Backend: 30/30 pytest passing (18 v1 regression + 12 new v2). New /api/backtest payload returns all advertised top-level fields (sharpe, sortino, calmar, recovery, MAE/MFE, CAGR, drawdown_series, drawdown_waterfall, rolling_sharpe, rolling_volatility, benchmark_curve, regime_ribbon, monthly_heatmap, weekday_hour_heatmap, insights, health_score, trade_log_full with replay candles). event_filters / session_filter / from_date / to_date all accepted & echoed back in `applied`; high_vix filter correctly reduces days_eligible. Health-score schema (0-100 score, A+|A|B|C|D grade, 5 sub-scores, strengths/weaknesses/recommendations) verified. Frontend: Backtest page renders complete dashboard — preset chips (1W/1M/3M/6M/YTD/1Y/2Y/MAX/Custom), Add-filter popover with all event groups (Market state + Calendar), session chips (Full/Morning/Power/Exclude), 5 tabs (Overview, Risk, Regimes, Trades, Stability) all functional, hero band with 3 KPI cards + threshold bands, equity overlay chart with brush + regime ribbon, Health-Score ring (68/B), Insights panel with HIGH CONFIDENCE card, Risk tab 8 KPI cards + Top Drawdowns + MAE×MFE scatter, Regimes tab breakdown table + Weekday×Hour heatmap, Trades tab 50-row trade log clicking any row opens Trade-Replay modal with custom SVG candlestick chart (25 candles + EMA20 + VWAP overlays + ENTRY/EXIT markers + filter checks + market context + trade economics) and working Prev/Next nav, Stability tab rolling Sharpe + rolling vol + 4 KPI cards.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Insight action click → event-filter chip", "issue": "Clicking the 'Concentrate sizing in high_vix regime' insight-action did NOT add an event-filter chip (chip count remained 0). The recommendation insight's action_key likely targets a regime/sizing action rather than an event-filter, so no chip is added and no toast was observed. Validate whether this insight is supposed to add a chip — if yes, action_key→event_filters wiring needs a fix; if not (and only event-related insights add chips), update the spec/UX hint.", "affected_selectors": ["[data-testid^=\"insight-action-\"]", "[data-testid^=\"evt-chip-\"]"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_orb_backend.py",
+    "/app/backend/tests/test_orb_backtest_v2.py",
+    "/app/test_reports/pytest/pytest_results.xml",
+    "/app/test_reports/pytest/pytest_results_v2.xml"
+  ],
+  "action_items": [
+    "Verify intended behaviour of insight-action click. Recommendation-category insights (e.g. 'Concentrate sizing in high_vix regime') currently do not add an event-filter chip nor show a toast. Either (a) wire action_key='regime:high_vix' to add the matching event_filter chip + toast, or (b) hide/disable the action link for recommendation insights with no event-filter mapping."
+  ],
+  "critical_code_review_comments": [
+    "BacktestPayload accepts arbitrary strings in event_filters list — invalid values are silently ignored (test_invalid_event_filter_does_not_crash passes). Consider Literal[...] validation so the UI/API contract is enforced.",
+    "session_filter is Optional[str] without Literal — same as above; spelling errors won't 4xx.",
+    "trade_log_full can contain large embedded `replay` lists for every trade (e.g. 50 trades × ~25 candles). Payload size grows linearly — consider a separate GET /api/backtest/{id}/trade/{idx}/replay endpoint or lazy-load if trade counts exceed a few hundred.",
+    "Health-score 'Sample robustness' subscore=11 when only 11 trades — good. But Recommendations text 'Extend backtest period to 1 year+ for statistical confidence' appears even when period=6M; consider tightening the rule trigger.",
+    "Frontend Trades tab renders 50 rows; for larger result sets virtualisation will be needed."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_orb_backtest_v2.py (new)"
+  ],
+  "success_rate": {"backend": "100% (30/30)", "frontend": "~95% (all v2 features render; only the recommendation-insight action-link behaviour is ambiguous)"},
+  "test_credentials": "N/A — no auth. Paper-mode synthetic data.",
+  "seed_data_creation": "None. Backtests use synthetic data with seed=7; no DB mutation outside of standard config.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "v2 backend test file: /app/backend/tests/test_orb_backtest_v2.py — covers 12 cases across TestBacktestV2Fields, TestBacktestV2Filters, TestBacktestV2Sensex. Run with: REACT_APP_BACKEND_URL=<url> pytest /app/backend/tests/ -v --junitxml=/app/test_reports/pytest/pytest_results.xml. New testids verified live: preset-1w/1m/3m/6m/ytd/1y/2y/max/custom, add-event-filter, evt-high_vix/low_vix/trending/sideways/bullish/bearish/expiry_week/gap_up/gap_down/dow_0..4, session-all/morning/power_hour/exclude_lunch, bt-hero, bt-tabs, tab-overview/risk/regimes/trades/stability, kpi-sharpe/netreturn/maxdd/sortino/calmar/recovery/maxdddur/avgdddur/mae/mfe/streak/skew/kurt/maxwin/eligible/pf/wr/total/rr/expectancy/avghold/expo/cagr, equity-overlay, regime-ribbon, health-score-card, health-ring, insights-panel, replay-modal, replay-candle-chart (SVG with <rect> candles), replay-prev/next, bt-trade-row-{i}, weekday-hour-heatmap. Insight action-link wiring is the only ambiguous behaviour worth re-checking after E1 clarifies the spec.",
+  "rca_of_the_issue": "Insight action with action_key referencing a regime (not an event_filter key) does not produce a visible chip. Reproduction: run backtest with default params → Overview tab → click '→ Concentrate sizing in high_vix regime' action link → no chip appears in event-filters area, no toast. Likely cause: applyInsightAction handler in Backtest.jsx only handles action_key values that are valid event-filter ids; recommendation-category action_keys (e.g. 'regime:high_vix' or similar) fall through silently. Mitigation: extend the handler to map regime-style action_keys to event-filter equivalents (e.g. regime:high_vix → high_vix), or gate the action link behind action_key presence in the supported set."
+}

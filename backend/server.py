@@ -102,6 +102,11 @@ class BacktestPayload(BaseModel):
     period_days: int = 180
     regime: str = "all"
     seed: int = 7
+    # ---- v2: institutional features ----
+    from_date: Optional[str] = None        # YYYY-MM-DD
+    to_date: Optional[str] = None
+    event_filters: list[str] = []          # high_vix, low_vix, trending, sideways, bullish, bearish, expiry_week, gap_up, gap_down, dow_0..dow_4
+    session_filter: Optional[str] = None   # all | morning | power_hour | exclude_lunch
 
 
 # ---------- routes ----------
