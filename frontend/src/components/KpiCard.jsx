@@ -44,7 +44,7 @@ export default function KpiCard({
                     </TooltipProvider>
                 )}
             </div>
-            <div className={`mt-1 font-mono font-semibold tracking-tight ${valueCls} ${accent || ""}`}>
+            <div className={`mt-1 font-mono font-semibold tracking-tight truncate ${valueCls} ${accent || ""}`} title={typeof value === "string" ? value : undefined}>
                 {value}{unit && <span className="text-sm text-muted-foreground ml-1">{unit}</span>}
             </div>
             {delta !== undefined && delta !== null && (
@@ -86,8 +86,16 @@ function ThresholdBand({ value, zones, lowerIsBetter = false }) {
                     style={{ left: `calc(${pct}% - 1.5px)` }}
                 />
             </div>
-            <div className="mt-1 flex justify-between text-[9px] uppercase tracking-widest text-muted-foreground font-mono">
-                {zones.map((z, i) => <span key={i}>{z.label}</span>)}
+            <div className="mt-1 flex justify-between gap-1 text-[8px] uppercase tracking-wider text-muted-foreground font-mono">
+                {zones.map((z, i) => (
+                    <span
+                        key={i}
+                        className="truncate flex-1 min-w-0"
+                        style={{ textAlign: i === 0 ? "left" : i === zones.length - 1 ? "right" : "center" }}
+                    >
+                        {z.label}
+                    </span>
+                ))}
             </div>
         </div>
     );

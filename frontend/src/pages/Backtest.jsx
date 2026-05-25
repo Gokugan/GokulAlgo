@@ -23,7 +23,7 @@ import EquityOverlayChart from "../components/EquityOverlayChart";
 import InsightsPanel from "../components/InsightsPanel";
 import HealthScoreCard from "../components/HealthScoreCard";
 import TradeReplayModal from "../components/TradeReplayModal";
-import { fmtINR, fmtNumber, fmtPct, pnlColor, signedINR } from "../lib/format";
+import { fmtINR, fmtNumber, fmtPct, fmtCompact, fmtPctCompact, pnlColor, signedINR } from "../lib/format";
 
 const INST = {
     "NIFTY 50": { lot: 65, step: 50, exp: "Tuesday", exch: "NFO" },
@@ -306,17 +306,17 @@ export default function Backtest() {
                                 <KpiCard
                                     testId="kpi-sharpe"
                                     label="Sharpe Ratio"
-                                    value={fmtNumber(result.sharpe_ratio, 2)}
+                                    value={result.sharpe_ratio >= 100 ? fmtCompact(result.sharpe_ratio, 1) : fmtNumber(result.sharpe_ratio, 2)}
                                     accent={result.sharpe_ratio >= 1.0 ? "text-profit" : result.sharpe_ratio >= 0.5 ? "text-warn" : "text-loss"}
                                     delta={delta("sharpe_ratio")}
                                     tooltip="Annualised excess return divided by volatility. >1 deployable, >2 exceptional. Used by institutional allocators as the first gatekeeper metric."
-                                    thresholdBand={{ value: result.sharpe_ratio, ...BANDS.sharpe }}
+                                    thresholdBand={{ value: Math.min(result.sharpe_ratio, 4), ...BANDS.sharpe }}
                                     size="lg"
                                 />
                                 <KpiCard
                                     testId="kpi-netreturn"
                                     label="Net Return"
-                                    value={fmtPct(result.net_return_pct, 2)}
+                                    value={fmtPctCompact(result.net_return_pct, 2)}
                                     accent={pnlColor(result.net_return_pct)}
                                     delta={delta("net_return_pct")}
                                     tooltip="Total P&L expressed as % of starting capital."
@@ -365,40 +365,40 @@ export default function Backtest() {
                                             <HealthScoreCard health={result.health_score} />
                                         </div>
                                     </div>
-                                    <div className="grid grid-cols-1 lg:grid-cols-[1fr_1fr] gap-4">
-                                        <InsightsPanel insights={result.insights} onApplyAction={applyInsightAction} />
-                                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 self-start">
-                                            <KpiCard testId="kpi-pf" label="Profit factor"
-                                                value={fmtNumber(result.profit_factor, 2)}
-                                                accent={result.profit_factor >= 1.5 ? "text-profit" : "text-loss"}
-                                                tooltip="Gross wins ÷ gross losses. >2 = strong, <1 = losing."
-                                                thresholdBand={{ value: Math.min(result.profit_factor, 5), ...BANDS.profit_factor }}
-                                            />
-                                            <KpiCard testId="kpi-wr" label="Win rate"
-                                                value={fmtPct(result.win_rate, 1)}
-                                                accent={result.win_rate >= 50 ? "text-profit" : "text-loss"}
-                                                tooltip="Share of trades closed in profit. Should be evaluated alongside RR ratio."
-                                                thresholdBand={{ value: result.win_rate, ...BANDS.win_rate }}
-                                            />
-                                            <KpiCard testId="kpi-total" label="Total trades" value={result.total_trades}
-                                                tooltip="Number of executed trades. Below 30 trades, statistical significance is limited." />
-                                            <KpiCard testId="kpi-rr" label="RR ratio"
-                                                value={fmtNumber(result.rr_ratio, 2)}
-                                                tooltip="Avg win % ÷ avg loss %. Tells you how lopsided each side of the distribution is." />
-                                            <KpiCard testId="kpi-expectancy" label="Expectancy / trade"
-                                                value={`${result.expectancy_per_trade}%`}
-                                                accent={pnlColor(result.expectancy_per_trade)}
-                                                tooltip="(WR × avg-win) − (loss-rate × avg-loss). Positive = profitable edge per trade." />
-                                            <KpiCard testId="kpi-avghold" label="Avg hold" value={`${fmtNumber(result.avg_hold_minutes, 0)}m`}
-                                                tooltip="Average minutes a position is held." />
-                                            <KpiCard testId="kpi-expo" label="Exposure" value={`${fmtNumber(result.exposure_pct, 1)}%`}
-                                                tooltip="Share of trading days a position was held. Lower = more capital-efficient." />
-                                            <KpiCard testId="kpi-cagr" label="CAGR"
-                                                value={fmtPct(result.cagr_pct, 2)}
-                                                accent={pnlColor(result.cagr_pct)}
-                                                tooltip="Compound annual growth rate based on the simulated period." />
-                                        </div>
+                                    {/* full-width KPI grid */}
+                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                        <KpiCard testId="kpi-pf" label="Profit factor"
+                                            value={result.profit_factor >= 100 ? fmtCompact(result.profit_factor, 1) : fmtNumber(result.profit_factor, 2)}
+                                            accent={result.profit_factor >= 1.5 ? "text-profit" : "text-loss"}
+                                            tooltip="Gross wins ÷ gross losses. >2 = strong, <1 = losing."
+                                            thresholdBand={{ value: Math.min(result.profit_factor, 5), ...BANDS.profit_factor }}
+                                        />
+                                        <KpiCard testId="kpi-wr" label="Win rate"
+                                            value={fmtPct(result.win_rate, 1)}
+                                            accent={result.win_rate >= 50 ? "text-profit" : "text-loss"}
+                                            tooltip="Share of trades closed in profit. Should be evaluated alongside RR ratio."
+                                            thresholdBand={{ value: result.win_rate, ...BANDS.win_rate }}
+                                        />
+                                        <KpiCard testId="kpi-total" label="Total trades" value={result.total_trades}
+                                            tooltip="Number of executed trades. Below 30 trades, statistical significance is limited." />
+                                        <KpiCard testId="kpi-rr" label="RR ratio"
+                                            value={result.rr_ratio >= 100 ? fmtCompact(result.rr_ratio, 1) : fmtNumber(result.rr_ratio, 2)}
+                                            tooltip="Avg win % ÷ avg loss %. Tells you how lopsided each side of the distribution is." />
+                                        <KpiCard testId="kpi-expectancy" label="Expectancy / trade"
+                                            value={`${fmtNumber(result.expectancy_per_trade, 2)}%`}
+                                            accent={pnlColor(result.expectancy_per_trade)}
+                                            tooltip="(WR × avg-win) − (loss-rate × avg-loss). Positive = profitable edge per trade." />
+                                        <KpiCard testId="kpi-avghold" label="Avg hold" value={`${fmtNumber(result.avg_hold_minutes, 0)}m`}
+                                            tooltip="Average minutes a position is held." />
+                                        <KpiCard testId="kpi-expo" label="Exposure" value={`${fmtNumber(result.exposure_pct, 1)}%`}
+                                            tooltip="Share of trading days a position was held. Lower = more capital-efficient." />
+                                        <KpiCard testId="kpi-cagr" label="CAGR"
+                                            value={fmtPctCompact(result.cagr_pct, 2)}
+                                            accent={pnlColor(result.cagr_pct)}
+                                            tooltip="Compound annual growth rate based on the simulated period. Synthetic data can produce extreme values — interpret as a relative indicator." />
                                     </div>
+                                    {/* Insights — full width */}
+                                    <InsightsPanel insights={result.insights} onApplyAction={applyInsightAction} />
                                     {/* monthly + win/loss */}
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div className="metric-card">
@@ -438,15 +438,15 @@ export default function Backtest() {
                                 <TabsContent value="risk" className="space-y-4 mt-4">
                                     <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                                         <KpiCard testId="kpi-sortino" label="Sortino"
-                                            value={fmtNumber(result.sortino_ratio, 2)}
+                                            value={result.sortino_ratio >= 100 ? fmtCompact(result.sortino_ratio, 1) : fmtNumber(result.sortino_ratio, 2)}
                                             tooltip="Downside-only Sharpe. Penalises only negative volatility."
                                             thresholdBand={{ value: Math.min(result.sortino_ratio, 6), ...BANDS.sortino }} />
                                         <KpiCard testId="kpi-calmar" label="Calmar"
-                                            value={fmtNumber(result.calmar_ratio, 2)}
+                                            value={result.calmar_ratio >= 100 ? fmtCompact(result.calmar_ratio, 1) : fmtNumber(result.calmar_ratio, 2)}
                                             tooltip="Net return ÷ max drawdown. Growth per unit of pain."
                                             thresholdBand={{ value: Math.min(result.calmar_ratio, 6), ...BANDS.calmar }} />
                                         <KpiCard testId="kpi-recovery" label="Recovery factor"
-                                            value={fmtNumber(result.recovery_factor, 2)}
+                                            value={result.recovery_factor >= 1000 ? fmtCompact(result.recovery_factor, 1) : fmtNumber(result.recovery_factor, 2)}
                                             tooltip="Net profit ÷ max drawdown in ₹. >5 = quick recoveries." />
                                         <KpiCard testId="kpi-maxdddur" label="Max DD duration"
                                             value={`${result.max_dd_duration_days}d`}
