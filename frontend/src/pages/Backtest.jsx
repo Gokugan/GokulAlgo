@@ -117,28 +117,56 @@ export default function Backtest() {
     };
 
     // Apply AI insight action — translates to a filter mutation
+    const KNOWN_EVENT_FILTERS = new Set([
+        "high_vix", "low_vix", "trending", "sideways", "bullish", "bearish",
+        "expiry_week", "gap_up", "gap_down",
+        "dow_0", "dow_1", "dow_2", "dow_3", "dow_4",
+    ]);
     const applyInsightAction = (key) => {
+        if (!key) return;
         if (key === "vix_high") {
             setEventFilters((arr) => Array.from(new Set([...arr.filter((x) => x !== "low_vix"), "high_vix"])));
-            toast.message("Filter applied: High VIX > 18");
+            toast.success("Filter applied: High VIX > 18");
         } else if (key === "vix_low") {
             setEventFilters((arr) => Array.from(new Set([...arr.filter((x) => x !== "high_vix"), "low_vix"])));
-            toast.message("Filter applied: Low VIX < 13");
+            toast.success("Filter applied: Low VIX < 13");
         } else if (key === "expiry_only") {
             setEventFilters((arr) => Array.from(new Set([...arr, "expiry_week"])));
-            toast.message("Filter applied: Expiry weeks");
-        } else if (key?.startsWith("skip_weekday_")) {
+            toast.success("Filter applied: Expiry weeks");
+        } else if (key.startsWith("skip_weekday_")) {
             const idx = parseInt(key.split("_")[2]);
             const keep = [0, 1, 2, 3, 4].filter((d) => d !== idx).map((d) => `dow_${d}`);
             setEventFilters((arr) => Array.from(new Set([...arr.filter((x) => !x.startsWith("dow_")), ...keep])));
-            toast.message(`Filter applied: skip ${WEEKDAY_NAMES[idx]}`);
-        } else if (key?.startsWith("regime_")) {
-            const r = key.split("_").slice(1).join("_");
-            setEventFilters((arr) => Array.from(new Set([...arr.filter((x) => !["trending", "sideways", "high_vix"].includes(x)), r])));
-            toast.message(`Filter applied: ${r}`);
+            toast.success(`Filter applied: skip ${WEEKDAY_NAMES[idx]}`);
+        } else if (key.startsWith("regime_")) {
+            const r = key.replace("regime_", "");
+            if (["trending", "sideways", "high_vix"].includes(r)) {
+                setEventFilters((arr) => Array.from(new Set([
+                    ...arr.filter((x) => !["trending", "sideways", "high_vix"].includes(x)),
+                    r,
+                ])));
+                toast.success(`Filter applied: ${r.replace("_", " ")} regime`);
+            }
+        } else if (key.startsWith("reduce_")) {
+            const r = key.replace("reduce_", "");
+            if (["trending", "sideways", "high_vix"].includes(r)) {
+                // exclude the regime by selecting the other two
+                const others = ["trending", "sideways", "high_vix"].filter((x) => x !== r);
+                setEventFilters((arr) => Array.from(new Set([
+                    ...arr.filter((x) => !["trending", "sideways", "high_vix"].includes(x)),
+                    ...others,
+                ])));
+                toast.success(`Reducing exposure to ${r.replace("_", " ")} regime`);
+            }
         } else if (key === "volume_2x") {
             set("volume_multiplier", 2.0);
-            toast.message("Volume multiplier raised to 2.0×");
+            toast.success("Volume multiplier raised to 2.0×");
+        } else if (KNOWN_EVENT_FILTERS.has(key)) {
+            // direct event-filter id
+            setEventFilters((arr) => Array.from(new Set([...arr, key])));
+            toast.success(`Filter applied: ${key.replace("_", " ")}`);
+        } else {
+            toast.message("Insight noted — adjust parameters manually");
         }
     };
 
