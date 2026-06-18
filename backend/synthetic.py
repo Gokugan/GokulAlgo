@@ -68,7 +68,7 @@ def generate_underlying(cfg: InstrumentConfig, days: int, seed: int | None = Non
             o = cur
             c = new
             h = max(o, c) * (1 + abs(rng.normal(0, vol / 2)))
-            l = min(o, c) * (1 - abs(rng.normal(0, vol / 2)))
+            lo = min(o, c) * (1 - abs(rng.normal(0, vol / 2)))
             v = int(max(50, rng.normal(1500, 600)))
             # add a volume bump near 9:30-11:30 to seed signals
             if 1 <= i <= 9:
@@ -77,7 +77,7 @@ def generate_underlying(cfg: InstrumentConfig, days: int, seed: int | None = Non
                 "ts": ts,
                 "open": round(o, 2),
                 "high": round(h, 2),
-                "low": round(l, 2),
+                "low": round(lo, 2),
                 "close": round(c, 2),
                 "volume": v,
                 "vix": round(vix, 2),

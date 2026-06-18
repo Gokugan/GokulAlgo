@@ -16,7 +16,8 @@ export function AppProvider({ children }) {
             const s = await api.status();
             setStatus(s);
         } catch (e) {
-            // silent — status bar handles loading
+            console.error("[AppContext] status poll failed:", e);
+            // status bar shows loading state when status is null
         }
     }, []);
 
@@ -25,6 +26,7 @@ export function AppProvider({ children }) {
             const c = await api.getConfig();
             setConfig(c);
         } catch (e) {
+            console.error("[AppContext] config load failed:", e);
             toast.error(`Config load failed: ${e.message}`);
         }
     }, []);
@@ -34,7 +36,7 @@ export function AppProvider({ children }) {
             const s = await api.signal();
             setSignal(s);
         } catch (e) {
-            /* ignore transient */
+            console.error("[AppContext] signal poll failed:", e);
         }
     }, []);
 
@@ -43,7 +45,7 @@ export function AppProvider({ children }) {
             const t = await api.tradesToday();
             setTodayTrades(t || []);
         } catch (e) {
-            /* ignore */
+            console.error("[AppContext] today's trades poll failed:", e);
         }
     }, []);
 

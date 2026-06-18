@@ -24,7 +24,8 @@ def evaluate_row(row: pd.Series, prev: pd.Series, cfg_dict: dict, vix: float) ->
     Returns (signal, reasons[]).
     Each reason: { name, pass: bool, detail }
     """
-    ema_p = cfg_dict.get("ema_period", 20)  # noqa: not directly used here; row already has ema20
+    ema_p = cfg_dict.get("ema_period", 20)  # noqa: F841 - reserved for future per-call EMA override
+    _ = ema_p
     vol_mult = cfg_dict.get("volume_multiplier", 1.5)
     adx_min = cfg_dict.get("adx_min", 20)
     vix_min = cfg_dict.get("vix_min", 13.0)

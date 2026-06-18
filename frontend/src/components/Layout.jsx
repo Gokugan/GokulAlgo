@@ -81,7 +81,9 @@ export default function Layout() {
                                 setPendingInstrument(null);
                                 try {
                                     await api.stop();
-                                } catch {}
+                                } catch (e) {
+                                    console.error("[Layout] strategy stop on instrument switch failed:", e);
+                                }
                                 await doSwitch(n);
                             }}
                         >

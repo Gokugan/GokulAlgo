@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -30,7 +30,7 @@ export default function Journal() {
     const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
     const [loading, setLoading] = useState(false);
 
-    const load = async () => {
+    const load = useCallback(async () => {
         setLoading(true);
         try {
             const params = { limit: 1000 };
@@ -41,10 +41,12 @@ export default function Journal() {
                 return t.date >= from && t.date <= to;
             });
             setTrades(filtered);
-        } catch (e) { toast.error(e.message); }
-        finally { setLoading(false); }
-    };
-    useEffect(() => { load(); }, [instrument, from, to]);
+        } catch (e) {
+            console.error("[Journal] trade load failed:", e);
+            toast.error(e.message);
+        } finally { setLoading(false); }
+    }, [instrument, from, to]);
+    useEffect(() => { load(); }, [load]);
 
     const summary = useMemo(() => {
         const total = trades.length;
