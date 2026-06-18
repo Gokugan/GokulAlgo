@@ -26,6 +26,9 @@ class InstrumentConfig:
     instrument_token: int      # Kite numeric token for historical_data API
     base_price: float          # last-resort anchor for synthetic generator
     daily_range_pct: float
+    # --- futures (front-month) — used by historical pipeline for volume-bearing data ---
+    futures_name: str = ""     # "NIFTY" / "SENSEX" — matches `name` column in Kite instruments()
+    futures_exchange: str = "" # "NFO" / "BFO"
 
 
 NIFTY = InstrumentConfig(
@@ -43,6 +46,8 @@ NIFTY = InstrumentConfig(
     instrument_token=256265,   # NIFTY 50 spot on NSE
     base_price=22000.0,
     daily_range_pct=0.008,
+    futures_name="NIFTY",
+    futures_exchange="NFO",
 )
 
 SENSEX = InstrumentConfig(
@@ -60,6 +65,8 @@ SENSEX = InstrumentConfig(
     instrument_token=265,       # SENSEX spot on BSE
     base_price=73000.0,
     daily_range_pct=0.0075,
+    futures_name="SENSEX",
+    futures_exchange="BFO",
 )
 
 INSTRUMENTS: Dict[str, InstrumentConfig] = {

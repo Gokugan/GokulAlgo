@@ -173,12 +173,16 @@ def _parse_params(params: dict) -> dict:
 # data preparation
 # ---------------------------------------------------------------------------
 
-def _load_market_frame(cfg: InstrumentConfig, period_days: int, anchor_price, seed: int, ema_period: int) -> Tuple[pd.DataFrame, str]:
+def _load_market_frame(cfg: InstrumentConfig, period_days: int, anchor_price, seed: int, ema_period: int) -> Tuple[pd.DataFrame, str, dict]:
     df, data_source = get_market_data(cfg, days=period_days + 5, anchor_price=anchor_price, seed=seed)
+    meta = {
+        "source_detail": df.attrs.get("source_detail", data_source),
+        "futures_meta": df.attrs.get("futures_meta"),
+    }
     df = add_indicators(df, ema_period=ema_period)
     df = df.dropna(subset=["ema20", "vwap", "adx", "prev_high", "prev_low", "prev_volume"]).copy()
     df["day"] = df.index.date
-    return df, data_source
+    return df, data_source, meta
 
 
 def _build_day_meta(df: pd.DataFrame) -> dict:
@@ -507,7 +511,7 @@ def run_backtest(params: dict) -> dict:
     cfg = p["cfg"]
 
     # ---- data ----
-    df, data_source = _load_market_frame(
+    df, data_source, data_meta = _load_market_frame(
         cfg, p["period_days"], p["anchor_price"], p["seed"], p["cfg_dict"]["ema_period"],
     )
     day_meta = _build_day_meta(df)
@@ -650,5 +654,7 @@ def run_backtest(params: dict) -> dict:
         },
         # ---- data provenance ----
         "data_source": data_source,
+        "data_source_detail": data_meta["source_detail"],
+        "futures_meta": data_meta["futures_meta"],
         "anchor_meta": p["anchor_meta"],
     }

@@ -151,6 +151,20 @@ export default function Backtest() {
                             <span className="text-foreground/40">·</span>
                             <span>Data:</span>
                             <SourcePill source={result.data_source} compact />
+                            {result.data_source_detail === "LIVE_FUT" && result.futures_meta && (
+                                <span
+                                    data-testid="bt-fut-badge"
+                                    title={`Front-month futures stitched · contracts: ${result.futures_meta.contracts.join(", ")} · coverage ${result.futures_meta.coverage_pct}% · back-adjusted: ${result.futures_meta.back_adjusted ? "yes" : "no"}`}
+                                    className="px-1.5 py-0.5 rounded border border-brand/40 bg-brand/10 text-brand text-[10px] tracking-wider"
+                                >
+                                    FUT · {result.futures_meta.contracts.length} contracts · {result.futures_meta.coverage_pct}%
+                                </span>
+                            )}
+                            {result.data_source_detail === "LIVE_SPOT" && (
+                                <span className="px-1.5 py-0.5 rounded border border-warn/40 bg-warn/10 text-warn text-[10px] tracking-wider" data-testid="bt-spot-badge">
+                                    SPOT
+                                </span>
+                            )}
                             <span>· Final ₹{Number(result.final_equity).toLocaleString("en-IN")} · {result.days_eligible}/{result.days_total} eligible days</span>
                         </>
                     )}

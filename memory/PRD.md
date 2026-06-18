@@ -40,6 +40,15 @@ Build a full-stack intraday options trading automation platform called "ORB Stra
 - Backtest engine consumes the same pipeline — backtests use live data when connected
 - `SourcePill` UI everywhere shows data provenance
 
+### Phase 10 — Volume-Bearing Futures Pipeline (DONE — 2026-02)
+- **Root cause fixed**: Kite Connect index-spot historical (NIFTY 50 token 256265 / SENSEX 265) returns `volume=0` on every bar. VWAP was therefore NaN everywhere → `dropna` killed all rows → `days_total=0 / total_trades=0`.
+- **New `futures_resolver.py`**: discovers active FUT contracts via `KiteConnect.instruments(exchange)` with 6-hour in-memory TTL cache; computes front-month windows for any [from_dt, to_dt] range; reports coverage % and rollover gaps.
+- **`market_data._live_futures_candles()`**: stitches per-contract 15-min OHLCV across rolling front-month contracts → returns volume-bearing DataFrame tagged `source_detail=LIVE_FUT`.
+- **Fallback chain**: futures → index spot (refuses if volume=0) → synthetic. Each layer logs its decision.
+- **API payload**: `data_source` (LIVE/SYNTHETIC) + new `data_source_detail` (LIVE_FUT / LIVE_SPOT / SYNTHETIC) + `futures_meta` { contracts, coverage_pct, rollover_gaps, back_adjusted=false }.
+- **UI**: Backtest header now shows `FUT · N contracts · X%` badge or `SPOT` badge alongside the data source pill so users can tell whether their backtest is futures-backed.
+- **Tests**: 11 new tests (`test_futures_resolver.py` × 7 unit + `test_futures_pipeline.py` × 4 integration) — full 59/59 backend GREEN.
+
 ### Code Quality Refactor (DONE — 2026-02)
 - `backend/backtest.py` — `run_backtest()` reduced from 542 lines (complexity 101) to ~80 lines. Split into single-responsibility helpers: `_parse_params`, `_load_market_frame`, `_build_day_meta`, `_simulate_day`, `_build_trade`, `_build_replay`, `_compute_core_metrics`, `_compute_heatmaps`, `_compute_regime_breakdown`. Duplicate trade-record construction (entry-exit vs EOD flush) deduplicated.
 - `frontend/src/pages/Backtest.jsx` — reduced from 728 lines to ~230 lines. Split into 6 sub-components under `components/backtest/`: `BacktestConfigPanel`, `BacktestOverviewTab`, `BacktestRiskTab`, `BacktestRegimesTab`, `BacktestTradesTab`, `BacktestStabilityTab` + `insightActions.js` helper. `useMemo` applied to monthly/scatter/heatmap computations. `index-as-key` anti-patterns fixed (now uses semantic keys like `r.name`, `b.day`, `m.month`, `t.date-entry_ts-i`).
@@ -48,6 +57,8 @@ Build a full-stack intraday options trading automation platform called "ORB Stra
 ## Deferred / future (P1/P2)
 - **P0 Realism settings**: slippage, ₹20 Zerodha brokerage, execution delay, spread, liquidity filters
 - **P0 Price Cache TTL**: `MAX_CACHE_AGE_HOURS=24` → downgrade to `STALE_CACHE`
+- **P1 Continuous futures back-adjustment**: at each contract rollover, apply a multiplicative back-adjustment factor so the stitched series is gap-free. Currently `back_adjusted=false` and we log the gap %.
+- **P1 Persist FUT contracts to Mongo**: today the in-memory cache vanishes on restart and only ~3 currently-active contracts are visible; persisting historical tokens over time will deepen backtest coverage.
 - **P1 Kite startup health check**: ping `broker.historical()` to validate hardcoded index tokens
 - **P1 Real-time Kite WebSocket ticker** for live spot price stream
 - **P1 Persist Kite tokens** in MongoDB instead of .env
