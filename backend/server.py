@@ -300,8 +300,16 @@ async def stats_daily(days: int = 60, instrument: Optional[str] = None):
 async def backtest_route(payload: BacktestPayload):
     if payload.instrument not in INSTRUMENTS:
         return fail(f"Unknown instrument {payload.instrument}")
+    inst = get_instrument(payload.instrument)
+    # Resolve anchor first so the (sync) backtest engine can seed synthetic
+    # fallbacks from the latest live/cached spot — never stale base_price.
+    anchor = await resolve_anchor_price(inst)
     params = payload.model_dump()
+    params["anchor_price"] = anchor["price"]
+    params["anchor_meta"] = anchor
     result = run_backtest(params)
+    # Surface anchor at the top level too for easy UI consumption
+    result["anchor"] = anchor
     return ok(result)
 
 

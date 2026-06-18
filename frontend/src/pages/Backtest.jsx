@@ -204,7 +204,14 @@ export default function Backtest() {
                             <SourcePill source={activeAnchor.source} compact />
                         </>
                     )}
-                    {result && (<span>· Final ₹{Number(result.final_equity).toLocaleString("en-IN")} · {result.days_eligible}/{result.days_total} eligible days</span>)}
+                    {result && (
+                        <>
+                            <span className="text-foreground/40">·</span>
+                            <span>Data:</span>
+                            <SourcePill source={result.data_source} compact />
+                            <span>· Final ₹{Number(result.final_equity).toLocaleString("en-IN")} · {result.days_eligible}/{result.days_total} eligible days</span>
+                        </>
+                    )}
                 </div>
             </div>
 

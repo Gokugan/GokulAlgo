@@ -111,11 +111,11 @@ export default function TradeReplayModal({ trade, onClose, onPrev, onNext, hasPr
                         <section>
                             <div className="uppercase-label mb-2">Filter checks at entry</div>
                             <div className="border border-border rounded-md">
-                                {(trade.filter_checks || []).map((r, i) => {
+                                {(trade.filter_checks || []).map((r) => {
                                     const Icon = r.pass ? Check : X;
                                     const color = r.pass ? "text-profit" : "text-loss";
                                     return (
-                                        <div key={i} className="flex items-center gap-2 px-3 py-1.5 border-b border-border/40 last:border-0">
+                                        <div key={r.name} className="flex items-center gap-2 px-3 py-1.5 border-b border-border/40 last:border-0">
                                             <Icon size={13} className={color} />
                                             <span className="text-xs">{r.name}</span>
                                         </div>

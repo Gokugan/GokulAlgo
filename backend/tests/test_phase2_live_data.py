@@ -189,7 +189,8 @@ def test_no_stale_hardcoded_anchors_outside_allowed_files():
     """Numeric literals 22000 / 73000 must only appear in instruments.py (config defaults)
     and price_cache.py (emergency floor). Comments / docstrings mentioning the numbers
     are excluded."""
-    import pathlib, re
+    import pathlib
+    import re
     backend_root = pathlib.Path(__file__).parent.parent
     allowed = {"instruments.py", "price_cache.py"}
     # match a bare number, NOT preceded by # or ' or " or inside docstring lines
@@ -241,3 +242,104 @@ async def test_signal_endpoint_returns_source_and_anchor():
     assert d["source"] in ("LIVE", "SYNTHETIC")
     assert d["anchor"]["source"] in ("LIVE", "CACHE", "CONFIG", "DEFAULT")
     assert d["vix_anchor"]["source"] in ("LIVE", "CACHE", "DEFAULT")
+
+
+# =========================================================================
+# 8. /api/backtest now consumes get_market_data (with anchor)
+# =========================================================================
+
+@pytest.mark.asyncio
+async def test_backtest_route_resolves_anchor_and_reports_data_source():
+    from httpx import AsyncClient, ASGITransport
+    import server
+    await _clear_cache()
+    # No live data → backtest should use SYNTHETIC anchored to CONFIG
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url="http://test") as ac:
+        r = await ac.post("/api/backtest", json={"instrument": "NIFTY 50", "period_days": 60})
+    assert r.status_code == 200
+    d = r.json()["data"]
+    assert d["data_source"] == "SYNTHETIC"
+    assert d["anchor"]["source"] in ("CONFIG", "CACHE", "LIVE")
+    assert d["anchor"]["symbol"] == "NIFTY 50"
+    assert d["anchor"]["price"] > 0
+
+
+@pytest.mark.asyncio
+async def test_backtest_anchors_synthetic_to_cached_spot():
+    """Critical: prove the stale-anchor bug is gone — backtest with cached
+    spot=24350 must produce strikes/equity near that level, not 22000."""
+    from httpx import AsyncClient, ASGITransport
+    import server
+    await _clear_cache()
+    await price_cache.update_cached_spot("NIFTY 50", 24350.0, "LIVE")
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url="http://test") as ac:
+        r = await ac.post("/api/backtest", json={"instrument": "NIFTY 50", "period_days": 60})
+    d = r.json()["data"]
+    assert d["anchor"]["source"] == "CACHE"
+    assert d["anchor"]["price"] == pytest.approx(24350.0)
+    # at least one trade should have a strike near the cached anchor (within ±3%)
+    log = d["trade_log_full"]
+    if log:
+        strikes = [t["strike"] for t in log]
+        for s in strikes:
+            assert 23500 < s < 25200, (
+                f"strike {s} is too far from anchored spot 24350 — stale anchor bug regression"
+            )
+
+
+def test_backtest_uses_get_market_data_path():
+    """White-box: confirm run_backtest calls get_market_data (not generate_underlying directly)."""
+    from unittest.mock import patch
+    import backtest as bt
+    with patch("backtest.get_market_data", wraps=bt.get_market_data) as spy:
+        bt.run_backtest({
+            "instrument": "NIFTY 50",
+            "period_days": 30,
+            "anchor_price": 24000,
+        })
+    assert spy.called, "run_backtest must route through get_market_data"
+    # called with anchor_price propagated
+    _, kwargs = spy.call_args
+    assert kwargs.get("anchor_price") == 24000
+
+
+# =========================================================================
+# 9. Live-path white-box: when broker is mocked connected, backtest uses LIVE
+# =========================================================================
+
+def _build_live_df(n_days=20):
+    """Build a synthetic Kite-historical-shaped DataFrame for n trading days."""
+    rows = []
+    base_ts = datetime.now() - timedelta(days=n_days * 2)
+    base_ts = base_ts.replace(hour=9, minute=15, second=0, microsecond=0)
+    for d in range(n_days):
+        day_start = base_ts + timedelta(days=d)
+        for k in range(25):  # 25 × 15-min candles per day
+            ts = day_start + timedelta(minutes=15 * k)
+            rows.append({
+                "ts": ts,
+                "open": 24000 + d * 5 + k,
+                "high": 24010 + d * 5 + k,
+                "low": 23990 + d * 5 + k,
+                "close": 24005 + d * 5 + k,
+                "volume": 2000 + k * 30,
+            })
+    df = pd.DataFrame(rows)
+    df["ts"] = pd.to_datetime(df["ts"])
+    df["date"] = [t.date().isoformat() for t in df["ts"]]
+    df["vix"] = 15.0
+    df["regime"] = "trending"
+    df = df.set_index(pd.DatetimeIndex(df["ts"]))
+    return df
+
+
+def test_backtest_uses_live_when_market_data_returns_live():
+    import backtest as bt
+    fake_df = _build_live_df(n_days=30)
+    with patch("market_data._live_15min_candles", return_value=fake_df):
+        out = bt.run_backtest({
+            "instrument": "NIFTY 50",
+            "period_days": 30,
+            "anchor_price": 24000,
+        })
+    assert out["data_source"] == "LIVE"

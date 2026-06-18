@@ -20,7 +20,8 @@ import pytz
 
 from instruments import InstrumentConfig, get_instrument, atm_strike
 from indicators import add_indicators
-from synthetic import generate_underlying, option_premium_from_underlying
+from synthetic import option_premium_from_underlying
+from market_data import get_market_data
 from strategy import evaluate_row, position_size
 from analytics import (
     sharpe_ratio, sortino_ratio, calmar_ratio, recovery_factor,
@@ -155,7 +156,11 @@ def run_backtest(params: dict) -> dict:
     }
 
     # --- generate data ---
-    df = generate_underlying(cfg, days=period_days + 5, seed=seed)
+    # --- generate data (live Kite history when connected, anchored synthetic otherwise) ---
+    anchor_price = params.get("anchor_price")  # supplied by /api/backtest endpoint
+    df, data_source = get_market_data(
+        cfg, days=period_days + 5, anchor_price=anchor_price, seed=seed,
+    )
     df = add_indicators(df, ema_period=cfg_dict["ema_period"])
     df = df.dropna(subset=["ema20", "vwap", "adx", "prev_high", "prev_low", "prev_volume"]).copy()
     df["day"] = df.index.date
@@ -640,4 +645,7 @@ def run_backtest(params: dict) -> dict:
             "session_filter": session_filter,
             "regime": regime_filter,
         },
+        # ---- data provenance (Phase 9 — backtest now consumes get_market_data) ----
+        "data_source": data_source,
+        "anchor_meta": params.get("anchor_meta"),
     }

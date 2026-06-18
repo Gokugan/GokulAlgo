@@ -79,7 +79,7 @@ function ThresholdBand({ value, zones, lowerIsBetter = false }) {
                 {zones.map((z, i) => {
                     const zMin = z.min ?? (i === 0 ? totalMin : zones[i - 1].max);
                     const w = ((z.max - zMin) / range) * 100;
-                    return <div key={i} style={{ width: `${w}%`, background: z.color }} />;
+                    return <div key={`zone-${z.label}-${z.max}`} style={{ width: `${w}%`, background: z.color }} />;
                 })}
                 <div
                     className="absolute top-1/2 w-[3px] h-3 -translate-y-1/2 bg-foreground rounded-sm shadow"
@@ -89,7 +89,7 @@ function ThresholdBand({ value, zones, lowerIsBetter = false }) {
             <div className="mt-1 flex justify-between gap-1 text-[8px] uppercase tracking-wider text-muted-foreground font-mono">
                 {zones.map((z, i) => (
                     <span
-                        key={i}
+                        key={`zlabel-${z.label}-${z.max}`}
                         className="truncate flex-1 min-w-0"
                         style={{ textAlign: i === 0 ? "left" : i === zones.length - 1 ? "right" : "center" }}
                     >

@@ -76,7 +76,7 @@ export default function HealthScoreCard({ health }) {
                         <div className="uppercase-label mb-1.5 text-profit/80">Strengths</div>
                         <ul className="space-y-1">
                             {strengths.map((s, i) => (
-                                <li key={i} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-strength-${i}`}>
+                                <li key={`s-${s}`} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-strength-${i}`}>
                                     <Check size={12} className="text-profit mt-0.5 flex-shrink-0" />
                                     <span>{s}</span>
                                 </li>
@@ -89,7 +89,7 @@ export default function HealthScoreCard({ health }) {
                         <div className="uppercase-label mb-1.5 text-loss/80">Weaknesses</div>
                         <ul className="space-y-1">
                             {weaknesses.map((w, i) => (
-                                <li key={i} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-weakness-${i}`}>
+                                <li key={`w-${w}`} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-weakness-${i}`}>
                                     <X size={12} className="text-loss mt-0.5 flex-shrink-0" />
                                     <span>{w}</span>
                                 </li>
@@ -102,7 +102,7 @@ export default function HealthScoreCard({ health }) {
                         <div className="uppercase-label mb-1.5 text-brand/80">Recommendations</div>
                         <ul className="space-y-1">
                             {recommendations.map((r, i) => (
-                                <li key={i} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-rec-${i}`}>
+                                <li key={`r-${r}`} className="flex items-start gap-1.5 text-[12px]" data-testid={`health-rec-${i}`}>
                                     <Lightbulb size={12} className="text-brand mt-0.5 flex-shrink-0" />
                                     <span>{r}</span>
                                 </li>
