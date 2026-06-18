@@ -23,6 +23,8 @@ import EquityOverlayChart from "../components/EquityOverlayChart";
 import InsightsPanel from "../components/InsightsPanel";
 import HealthScoreCard from "../components/HealthScoreCard";
 import TradeReplayModal from "../components/TradeReplayModal";
+import SourcePill from "../components/SourcePill";
+import { useApp } from "../context/AppContext";
 import { fmtINR, fmtNumber, fmtPct, fmtCompact, fmtPctCompact, pnlColor, signedINR } from "../lib/format";
 
 const INST = {
@@ -43,6 +45,8 @@ function presetToDays(id) {
 
 export default function Backtest() {
     const { theme } = useTheme();
+    const { status } = useApp();
+    const activeAnchor = status?.spots?.[status?.active_instrument] || null;
 
     // strategy params
     const [params, setParams] = useState({
@@ -193,8 +197,14 @@ export default function Backtest() {
                     <div className="uppercase-label">Strategy lab</div>
                     <h1 className="text-2xl font-heading font-semibold tracking-tight mt-1">Backtest engine</h1>
                 </div>
-                <div className="text-[11px] font-mono text-muted-foreground">
-                    {result && (<>Final ₹{Number(result.final_equity).toLocaleString("en-IN")} · {result.days_eligible}/{result.days_total} eligible days</>)}
+                <div className="flex items-center gap-3 text-[11px] font-mono text-muted-foreground" data-testid="bt-anchor-info">
+                    {activeAnchor && (
+                        <>
+                            <span>Anchor {fmtNumber(activeAnchor.price, 0)}</span>
+                            <SourcePill source={activeAnchor.source} compact />
+                        </>
+                    )}
+                    {result && (<span>· Final ₹{Number(result.final_equity).toLocaleString("en-IN")} · {result.days_eligible}/{result.days_total} eligible days</span>)}
                 </div>
             </div>
 

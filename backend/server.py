@@ -19,6 +19,7 @@ load_dotenv(ROOT / ".env")
 from database import init_db, get_db, get_config, update_config, ensure_default_config, insert_trade, list_trades, list_daily_stats, upsert_daily_stats  # noqa: E402
 from instruments import INSTRUMENTS, get_instrument, instrument_summary  # noqa: E402
 from broker import get_broker, safe_spot, safe_vix, NotConnectedError, TokenExpiredError  # noqa: E402
+from price_cache import resolve_anchor_price, resolve_vix  # noqa: E402
 from strategy import compute_current_signal  # noqa: E402
 from backtest import run_backtest  # noqa: E402
 from scheduler import get_runner  # noqa: E402
@@ -159,12 +160,24 @@ async def status():
     connected = broker.is_connected()
     runner = get_runner()
     rs = runner.status()
+    # Resolve all anchors via the unified resolver — no hardcoded fallbacks here.
+    nifty_anchor = await resolve_anchor_price(get_instrument("NIFTY 50"))
+    sensex_anchor = await resolve_anchor_price(get_instrument("SENSEX"))
+    vix_anchor = await resolve_vix()
     return ok({
         "connected": connected,
         "paper_mode": bool(cfg.get("paper_trade", True)),
-        "vix": safe_vix() or 14.0,
-        "nifty_spot": safe_spot(get_instrument("NIFTY 50")) or 22000.0,
-        "sensex_spot": safe_spot(get_instrument("SENSEX")) or 73000.0,
+        # backwards-compatible flat fields
+        "vix": vix_anchor["price"],
+        "nifty_spot": nifty_anchor["price"],
+        "sensex_spot": sensex_anchor["price"],
+        # new traceable fields
+        "vix_source": vix_anchor["source"],
+        "spots": {
+            "NIFTY 50": nifty_anchor,
+            "SENSEX": sensex_anchor,
+            "VIX": vix_anchor,
+        },
         "active_instrument": cfg.get("active_instrument", "NIFTY 50"),
         "trades_today": rs["trades_today"],
         "daily_pnl": rs["daily_pnl"],
@@ -225,9 +238,16 @@ async def stop_strategy():
 async def get_signal():
     cfg = await get_config()
     inst = get_instrument(cfg.get("active_instrument", "NIFTY 50"))
-    # if connected, fold live vix into computation
-    live_vix = safe_vix()
-    payload = compute_current_signal(inst, cfg, vix_override=live_vix)
+    # Resolve anchor before delegating to the (sync) signal engine.
+    anchor = await resolve_anchor_price(inst)
+    vix_anchor = await resolve_vix()
+    payload = compute_current_signal(
+        inst, cfg,
+        vix_override=vix_anchor["price"],
+        anchor_price=anchor["price"],
+    )
+    payload["anchor"] = anchor
+    payload["vix_anchor"] = vix_anchor
     return ok(payload)
 
 

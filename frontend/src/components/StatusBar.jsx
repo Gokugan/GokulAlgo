@@ -2,6 +2,7 @@ import React from "react";
 import { useStatus } from "../context/AppContext";
 import { fmtNumber } from "../lib/format";
 import { Wifi, WifiOff } from "lucide-react";
+import SourcePill from "./SourcePill";
 
 export default function StatusBar({ onSwitchInstrument }) {
     const { status, refreshStatus } = useStatus();
@@ -52,11 +53,13 @@ export default function StatusBar({ onSwitchInstrument }) {
                     <span className={`dot ${vix > 13 ? "green" : "red"}`} /> VIX {fmtNumber(vix, 2)}
                 </span>
                 <div className="hidden md:flex items-center gap-3 text-xs">
-                    <div data-testid="spot-nifty" className="font-mono">
+                    <div data-testid="spot-nifty" className="font-mono flex items-center gap-1">
                         <span className="text-muted-foreground">N</span> {fmtNumber(nifty_spot, 0)}
+                        <SourcePill source={status?.spots?.["NIFTY 50"]?.source} compact />
                     </div>
-                    <div data-testid="spot-sensex" className="font-mono">
+                    <div data-testid="spot-sensex" className="font-mono flex items-center gap-1">
                         <span className="text-muted-foreground">S</span> {fmtNumber(sensex_spot, 0)}
+                        <SourcePill source={status?.spots?.["SENSEX"]?.source} compact />
                     </div>
                 </div>
                 {paper_mode && (

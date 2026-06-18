@@ -9,6 +9,7 @@ import { api } from "../lib/api";
 import { toast } from "sonner";
 import { Check, X, Play, Square, RefreshCw, AlertCircle } from "lucide-react";
 import { fmtNumber, fmtPct, pnlColor, signedINR } from "../lib/format";
+import SourcePill from "../components/SourcePill";
 
 function ReasonRow({ r }) {
     const Icon = r.pass ? Check : X;
@@ -141,10 +142,16 @@ export default function Dashboard() {
             <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
                 <section className="lg:col-span-3 space-y-4">
                     <div className="metric-card" data-testid="signal-panel">
-                        <div className="flex items-center justify-between mb-4">
+                        <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
                             <div className="uppercase-label">Current signal</div>
-                            <div className="text-[11px] text-muted-foreground font-mono">
-                                Spot {fmtNumber(signal?.spot, 2)} · ATM {signal?.atm_strike} · {signal?.expiry}
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <SourcePill source={signal?.source} label="Data" />
+                                {signal?.anchor && signal.source !== "LIVE" && (
+                                    <SourcePill source={signal.anchor.source} label="Anchor" />
+                                )}
+                                <div className="text-[11px] text-muted-foreground font-mono">
+                                    Spot {fmtNumber(signal?.spot, 2)} · ATM {signal?.atm_strike} · {signal?.expiry}
+                                </div>
                             </div>
                         </div>
                         <SignalBadge signal={signal?.signal} size="lg" />

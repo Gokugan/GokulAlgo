@@ -70,9 +70,15 @@ def evaluate_row(row: pd.Series, prev: pd.Series, cfg_dict: dict, vix: float) ->
     return None, bear_reasons
 
 
-def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: Optional[float] = None) -> dict:
-    """Build a recent-data DataFrame (synthetic if no live data) and evaluate the latest candle."""
-    df = generate_underlying(cfg, days=3, seed=int(datetime.now().timestamp()) % 10000)
+def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: Optional[float] = None,
+                           anchor_price: Optional[float] = None) -> dict:
+    """Build a recent-data DataFrame (live if Kite connected, synthetic otherwise)
+    and evaluate the latest candle. Always reports the data source so the UI
+    can never mistake a synthetic signal for a live one.
+    """
+    from market_data import get_market_data
+    df, data_source = get_market_data(cfg, days=3, anchor_price=anchor_price,
+                                       seed=int(datetime.now().timestamp()) % 10000)
     df = add_indicators(df, ema_period=cfg_dict.get("ema_period", 20))
     # take last two valid rows
     valid = df.dropna(subset=["ema20", "vwap", "adx"]).iloc[-2:]
@@ -86,6 +92,7 @@ def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: 
             "expiry": "",
             "spot": float(df["close"].iloc[-1]) if len(df) else 0.0,
             "symbol": "",
+            "source": data_source,
         }
     prev = valid.iloc[-2]
     cur = valid.iloc[-1]
@@ -110,6 +117,8 @@ def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: 
         "expiry": format_expiry(expiry),
         "spot": round(spot, 2),
         "symbol": sym,
+        "source": data_source,
+        "bars_evaluated": int(len(df)),
     }
 
 

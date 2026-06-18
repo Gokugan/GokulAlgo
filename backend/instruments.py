@@ -23,7 +23,8 @@ class InstrumentConfig:
     expiry_label: str          # "Tuesday" / "Thursday"
     vix_symbol: str            # always NSE:INDIA VIX
     quote_symbol: str          # e.g. "NSE:NIFTY 50"
-    base_price: float          # for synthetic data
+    instrument_token: int      # Kite numeric token for historical_data API
+    base_price: float          # last-resort anchor for synthetic generator
     daily_range_pct: float
 
 
@@ -39,6 +40,7 @@ NIFTY = InstrumentConfig(
     expiry_label="Tuesday",
     vix_symbol="NSE:INDIA VIX",
     quote_symbol="NSE:NIFTY 50",
+    instrument_token=256265,   # NIFTY 50 spot on NSE
     base_price=22000.0,
     daily_range_pct=0.008,
 )
@@ -55,6 +57,7 @@ SENSEX = InstrumentConfig(
     expiry_label="Thursday",
     vix_symbol="NSE:INDIA VIX",
     quote_symbol="BSE:SENSEX",
+    instrument_token=265,       # SENSEX spot on BSE
     base_price=73000.0,
     daily_range_pct=0.0075,
 )

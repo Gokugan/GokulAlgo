@@ -29,9 +29,15 @@ def _intraday_candles(day: datetime) -> list[datetime]:
     return out
 
 
-def generate_underlying(cfg: InstrumentConfig, days: int, seed: int | None = None) -> pd.DataFrame:
+def generate_underlying(cfg: InstrumentConfig, days: int, seed: int | None = None,
+                        anchor_price: float | None = None) -> pd.DataFrame:
     """Generate synthetic 15-min OHLCV for the underlying index.
     Day-regime split: 60% trending, 25% sideways, 15% high_vix.
+
+    Args:
+        anchor_price: if provided, the walk starts from this price instead of
+                      the (potentially stale) cfg.base_price. Use the latest
+                      live/cached spot to keep the simulation grounded.
     """
     rng = np.random.default_rng(seed if seed is not None else 42)
     today = datetime.now(IST).replace(hour=9, minute=15, second=0, microsecond=0)
@@ -39,7 +45,7 @@ def generate_underlying(cfg: InstrumentConfig, days: int, seed: int | None = Non
     trading = _trading_days(start, today)
 
     rows = []
-    price = cfg.base_price
+    price = float(anchor_price) if (anchor_price and anchor_price > 0) else cfg.base_price
     for d in trading:
         # pick regime
         r = rng.random()
