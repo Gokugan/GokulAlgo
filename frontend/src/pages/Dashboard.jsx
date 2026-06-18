@@ -176,7 +176,7 @@ export default function Dashboard() {
                         </div>
                         <div className="mt-5 pt-4 border-t border-border/60">
                             <div className="uppercase-label mb-1">Filter checks</div>
-                            {(signal?.reasons || []).map((r, i) => <ReasonRow r={r} key={i} />)}
+                            {(signal?.reasons || []).map((r) => <ReasonRow r={r} key={r.name} />)}
                         </div>
                     </div>
 

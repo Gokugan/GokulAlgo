@@ -1,0 +1,31 @@
+{
+  "summary": "Regression pass after the no-behavior-change Code Quality Refactor (backend run_backtest() split into helpers; frontend Backtest.jsx split into 6 sub-components + insightActions helper). Backend pytest 48/48 GREEN (test_orb_backend.py 18, test_orb_backtest_v2.py 12, test_phase2_live_data.py 18) — v2 payload contract unchanged. Frontend Backtest page renders identically: config panel (instrument toggle, all period presets 1w/1m/3m/6m/ytd/1y/2y/max/custom, add-filter popover with high_vix/low_vix/trending/sideways/bullish/bearish/expiry_week/gap_up/gap_down/dow_0..4, session chips, sliders, VIX min, max-trades, capital, Run Backtest), bt-hero with sharpe/netreturn/maxdd, all 5 tabs (Overview, Risk, Regimes, Trades, Stability) render correctly. Overview: equity-overlay + health-score-card (ring=79) + insights-panel + KPI grid (pf, wr, total, rr, expectancy, cagr) + Monthly P&L bar + Wins/Losses pie. Risk: 8 KPI cards (sortino, calmar, recovery, maxdddur, avgdddur, mae, mfe, streak). Regimes: weekday-hour-heatmap. Trades: 50 trade rows, row-click opens replay-modal with replay-candle-chart + replay-prev/next nav working. Stability: 7 kpi cards + rolling series. INSIGHT-ACTION CHIP WIRING NOW WORKS — clicking insight-action-regime-contribution emitted toast 'Filter applied: trending regime' AND added the chip to EVENT FILTERS (visible in screenshot). The ambiguity flagged in iteration_2 is resolved by the new insightActions.js helper which maps regime_* / vix_high / vix_low / expiry_only / skip_weekday_N / reduce_* / volume_2x to event-filter mutations or param updates. Dashboard (served at /) and Journal (/journal) load without console/page errors — no regression from the index-as-key → r.name / b.day change.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_orb_backend.py",
+    "/app/backend/tests/test_orb_backtest_v2.py",
+    "/app/backend/tests/test_phase2_live_data.py",
+    "/app/test_reports/pytest/pytest_results_iter3.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Minor naming nit: the 'exclude lunch' session chip testid is 'session-exclude_lunch' (not 'session-exclude' as referenced in the request). Pre-existing — not introduced by this refactor.",
+    "Path inconsistency (pre-existing, not a regression): Dashboard is served from '/' route, not '/dashboard'. The sidebar link works fine, but a direct visit to /dashboard renders an empty body. Consider adding an alias route /dashboard → DashboardPage for shareable URLs.",
+    "insightActions.js currently accepts both 'vix_high' and 'high_vix' (via KNOWN_EVENT_FILTERS fallback) which is good defensive coding, but the dual naming convention (vix_high vs high_vix) is confusing — suggest aligning all insight action_keys to the event-filter id namespace.",
+    "_compute_heatmaps and _compute_regime_breakdown are now isolated helpers — consider adding direct unit tests against fixed input frames (currently only covered through /api/backtest integration). Same for _build_replay.",
+    "Backtest.jsx is ~230 lines as targeted — refactor goal met. No further file-size issues."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (48/48)", "frontend": "100% (all features incl. insight-action chip wiring confirmed)"},
+  "test_credentials": "N/A — no auth. Paper-mode synthetic data.",
+  "seed_data_creation": "None.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Refactor is regression-free. Run backend regression with: REACT_APP_BACKEND_URL=<url> pytest /app/backend/tests/ -v --junitxml=/app/test_reports/pytest/pytest_results.xml (48 tests, ~8s). Frontend Backtest /backtest — click [data-testid=bt-run] to generate v2 payload, then check tabs tab-overview/risk/regimes/trades/stability. Insight chip wiring verification: open Overview tab post-run, click [data-testid^=insight-action-], expect a sonner toast AND a matching chip in EVENT FILTERS area (chip selectors use evt-chip-{key} pattern but the visible chip text confirms wiring). Known testid nit: use session-exclude_lunch (not session-exclude).",
+  "rca_of_the_issue": "N/A — no defects in this iteration."
+}

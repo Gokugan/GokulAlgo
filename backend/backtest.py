@@ -9,11 +9,13 @@ Returns:
   - daily returns + rolling Sharpe / volatility
   - rich trade log with per-trade MAE/MFE, weekday, regime, vix bucket, expiry flag, replay candles
   - deterministic AI insights + Strategy Health Score
+
+Internally split into single-responsibility phases so the orchestrator (`run_backtest`)
+stays under ~90 lines while preserving the v2 payload contract byte-for-byte.
 """
 from __future__ import annotations
-from datetime import datetime, time, timedelta, date as date_cls
-from typing import Optional, List, Dict, Any
-import math
+from datetime import datetime, time, date as date_cls
+from typing import Optional, List, Tuple
 import pandas as pd
 import numpy as np
 import pytz
@@ -35,7 +37,7 @@ IST = pytz.timezone("Asia/Kolkata")
 
 
 # ---------------------------------------------------------------------------
-# helpers
+# tiny helpers
 # ---------------------------------------------------------------------------
 
 def _within(t: time, start: str, end: str) -> bool:
@@ -61,7 +63,6 @@ def _exclude_lunch(t: time) -> bool:
 def _is_expiry_week(d: date_cls, expiry_weekday: int) -> bool:
     """Mon..Fri proximity check."""
     today_dow = d.weekday()
-    # within this trading week, will expiry occur on or after today?
     days_until_expiry = (expiry_weekday - today_dow) % 7
     return days_until_expiry <= 4   # current week
 
@@ -91,7 +92,6 @@ def _apply_event_filters(day_regime: str, day_vix: float, day_gap_pct: float,
             return False
         if f == "gap_down" and day_gap_pct > -0.3:
             return False
-        # weekday filters
         if f.startswith("dow_"):
             try:
                 target = int(f.split("_")[1])
@@ -103,26 +103,17 @@ def _apply_event_filters(day_regime: str, day_vix: float, day_gap_pct: float,
 
 
 # ---------------------------------------------------------------------------
-# main entrypoint
+# parameter parsing
 # ---------------------------------------------------------------------------
 
-def run_backtest(params: dict) -> dict:
+def _parse_params(params: dict) -> dict:
+    """Normalise raw payload into a flat dict the engine can consume."""
     instrument = params.get("instrument", "NIFTY 50")
     cfg: InstrumentConfig = get_instrument(instrument)
 
-    capital = float(params.get("capital", 100000.0))
-    risk_pct = float(params.get("risk_per_trade_pct", 1.5))
-    sl_pct = float(params.get("sl_pct", 12.0))
-    tp_pct = float(params.get("tp_pct", 20.0))
-    max_trades_per_day = int(params.get("max_trades_per_day", 2))
+    session_filter = params.get("session_filter")
     default_entry_start = params.get("entry_start", "09:30")
     default_entry_end = params.get("entry_end", "11:30")
-    hard_exit = params.get("hard_exit_time", "15:00")
-    regime_filter = params.get("regime", "all")
-    seed = int(params.get("seed", 7))
-
-    # session filter (morning / power_hour / exclude_lunch / all)
-    session_filter = params.get("session_filter")
     if session_filter == "exclude_lunch":
         entry_start, entry_end = default_entry_start, default_entry_end
         skip_lunch = True
@@ -130,10 +121,10 @@ def run_backtest(params: dict) -> dict:
         entry_start, entry_end = _session_window(session_filter, default_entry_start, default_entry_end)
         skip_lunch = False
 
-    # date window
-    from_date = params.get("from_date")   # YYYY-MM-DD or None
+    from_date = params.get("from_date")
     to_date = params.get("to_date")
     period_days = int(params.get("period_days", 180))
+    d_from = d_to = None
     if from_date and to_date:
         try:
             d_from = datetime.strptime(from_date, "%Y-%m-%d").date()
@@ -141,339 +132,289 @@ def run_backtest(params: dict) -> dict:
             period_days = max(7, (d_to - d_from).days + 1)
         except Exception:
             d_from = d_to = None
-    else:
-        d_from = d_to = None
 
     event_filters = params.get("event_filters") or []
     if isinstance(event_filters, str):
         event_filters = [event_filters]
 
-    cfg_dict = {
-        "ema_period": int(params.get("ema_period", 20)),
-        "volume_multiplier": float(params.get("volume_multiplier", 1.5)),
-        "adx_min": float(params.get("adx_min", 20)),
-        "vix_min": float(params.get("vix_min", 13.0)),
+    return {
+        "instrument": instrument,
+        "cfg": cfg,
+        "capital": float(params.get("capital", 100000.0)),
+        "risk_pct": float(params.get("risk_per_trade_pct", 1.5)),
+        "sl_pct": float(params.get("sl_pct", 12.0)),
+        "tp_pct": float(params.get("tp_pct", 20.0)),
+        "max_trades_per_day": int(params.get("max_trades_per_day", 2)),
+        "entry_start": entry_start,
+        "entry_end": entry_end,
+        "hard_exit": params.get("hard_exit_time", "15:00"),
+        "regime_filter": params.get("regime", "all"),
+        "seed": int(params.get("seed", 7)),
+        "skip_lunch": skip_lunch,
+        "session_filter": session_filter,
+        "from_date": from_date,
+        "to_date": to_date,
+        "d_from": d_from,
+        "d_to": d_to,
+        "period_days": period_days,
+        "event_filters": event_filters,
+        "anchor_price": params.get("anchor_price"),
+        "anchor_meta": params.get("anchor_meta"),
+        "cfg_dict": {
+            "ema_period": int(params.get("ema_period", 20)),
+            "volume_multiplier": float(params.get("volume_multiplier", 1.5)),
+            "adx_min": float(params.get("adx_min", 20)),
+            "vix_min": float(params.get("vix_min", 13.0)),
+        },
     }
 
-    # --- generate data ---
-    # --- generate data (live Kite history when connected, anchored synthetic otherwise) ---
-    anchor_price = params.get("anchor_price")  # supplied by /api/backtest endpoint
-    df, data_source = get_market_data(
-        cfg, days=period_days + 5, anchor_price=anchor_price, seed=seed,
-    )
-    df = add_indicators(df, ema_period=cfg_dict["ema_period"])
+
+# ---------------------------------------------------------------------------
+# data preparation
+# ---------------------------------------------------------------------------
+
+def _load_market_frame(cfg: InstrumentConfig, period_days: int, anchor_price, seed: int, ema_period: int) -> Tuple[pd.DataFrame, str]:
+    df, data_source = get_market_data(cfg, days=period_days + 5, anchor_price=anchor_price, seed=seed)
+    df = add_indicators(df, ema_period=ema_period)
     df = df.dropna(subset=["ema20", "vwap", "adx", "prev_high", "prev_low", "prev_volume"]).copy()
     df["day"] = df.index.date
+    return df, data_source
 
-    # --- per-day metadata ---
-    day_meta: dict = {}
+
+def _build_day_meta(df: pd.DataFrame) -> dict:
+    meta: dict = {}
     prev_close = None
     for d, day_df in df.groupby("day"):
         day_open = float(day_df["open"].iloc[0])
         day_close = float(day_df["close"].iloc[-1])
-        day_regime = day_df["regime"].iloc[0]
-        day_vix = float(day_df["vix"].iloc[0])
         gap_pct = ((day_open - prev_close) / prev_close * 100) if prev_close else 0.0
         prev_close = day_close
-        day_meta[d] = {
-            "regime": day_regime,
-            "vix": day_vix,
+        meta[d] = {
+            "regime": day_df["regime"].iloc[0],
+            "vix": float(day_df["vix"].iloc[0]),
             "gap_pct": gap_pct,
             "open": day_open,
             "close": day_close,
         }
+    return meta
 
-    trades: list = []
-    equity = capital
-    equity_curve: list[float] = []
-    day_index = 0
-    underlying_close_by_day: list = []
-    days_in_position = 0
-    days_eligible = 0
 
-    # Pre-filter days
-    day_groups = list(df.groupby("day"))
+# ---------------------------------------------------------------------------
+# trade record builder (deduplicates ~80 lines that used to appear twice)
+# ---------------------------------------------------------------------------
 
-    for day, day_df in day_groups:
-        meta = day_meta[day]
-        day_dt = pd.Timestamp(day)
-        underlying_close_by_day.append(meta["close"])
+def _build_replay(candles: pd.DataFrame, entry_ts: pd.Timestamp, exit_ts: pd.Timestamp) -> list:
+    pad = pd.Timedelta(minutes=60)
+    slc = candles[(candles["ts"] >= entry_ts - pad) & (candles["ts"] <= exit_ts + pad)]
+    return [
+        {
+            "ts": r["ts"].isoformat(),
+            "open": float(r["open"]), "high": float(r["high"]),
+            "low": float(r["low"]), "close": float(r["close"]),
+            "volume": int(r["volume"]),
+            "ema20": float(r["ema20"]) if not pd.isna(r["ema20"]) else None,
+            "vwap": float(r["vwap"]) if not pd.isna(r["vwap"]) else None,
+        }
+        for _, r in slc.iterrows()
+    ]
 
-        # date window
-        if d_from and d_to and (day < d_from or day > d_to):
-            equity_curve.append(equity)
-            day_index += 1
-            continue
 
-        # legacy regime filter
-        if regime_filter not in ("all", None, "") and meta["regime"] != regime_filter:
-            equity_curve.append(equity)
-            day_index += 1
-            continue
+def _build_trade(*, idx: int, day, day_idx: int, day_dt: pd.Timestamp, meta: dict,
+                 open_pos: dict, exit_ts: pd.Timestamp, exit_price: float, exit_reason: str,
+                 underlying_at_exit: float, max_adverse: Optional[float], max_favorable: Optional[float],
+                 cfg: InstrumentConfig, sl_pct: float, tp_pct: float, candles: pd.DataFrame) -> dict:
+    entry_ts = open_pos["entry_ts"]
+    qty = open_pos["lots"] * cfg.lot_size
+    pnl_inr = (exit_price - open_pos["entry_price"]) * qty
+    pnl_pct = (exit_price - open_pos["entry_price"]) / open_pos["entry_price"] * 100.0
+    replay = _build_replay(candles, entry_ts, exit_ts)
+    return {
+        "idx": idx,
+        "date": str(day),
+        "day_idx": day_idx,
+        "type": open_pos["option_type"],
+        "entry_ts": entry_ts.isoformat(),
+        "exit_ts": exit_ts.isoformat(),
+        "entry_time_str": entry_ts.strftime("%H:%M"),
+        "exit_time_str": exit_ts.strftime("%H:%M"),
+        "entry_price": round(open_pos["entry_price"], 2),
+        "exit_price": round(exit_price, 2),
+        "underlying_at_entry": round(open_pos["underlying"], 2),
+        "underlying_at_exit": round(underlying_at_exit, 2),
+        "strike": open_pos["strike"],
+        "quantity": qty,
+        "lots": open_pos["lots"],
+        "pnl": round(pnl_inr, 2),
+        "pnl_pct": round(pnl_pct, 2),
+        "hold_minutes": int((exit_ts - entry_ts).total_seconds() / 60),
+        "outcome": "win" if pnl_inr > 0 else "loss",
+        "exit_reason": exit_reason,
+        "regime": meta["regime"],
+        "weekday": day_dt.weekday(),
+        "vix_at_entry": round(open_pos["vix"], 2),
+        "volume_ratio_at_entry": round(open_pos["volume_ratio"], 2),
+        "adx_at_entry": round(open_pos["adx"], 2),
+        "gap_pct": round(meta["gap_pct"], 3),
+        "is_expiry_week": _is_expiry_week(day, cfg.expiry_weekday),
+        "mae": round(float(max_adverse) if max_adverse is not None else 0, 2),
+        "mfe": round(float(max_favorable) if max_favorable is not None else 0, 2),
+        "mae_pct": round((max_adverse / open_pos["entry_price"] * 100) if max_adverse else 0, 2),
+        "mfe_pct": round((max_favorable / open_pos["entry_price"] * 100) if max_favorable else 0, 2),
+        "replay": replay,
+        "filter_checks": open_pos.get("filter_checks", []),
+        "sl_line": round(open_pos["entry_price"] * (1 - sl_pct / 100), 2),
+        "tp_line": round(open_pos["entry_price"] * (1 + tp_pct / 100), 2),
+    }
 
-        # event filters
-        if not _apply_event_filters(meta["regime"], meta["vix"], meta["gap_pct"],
-                                    day_dt, cfg.expiry_weekday, event_filters):
-            equity_curve.append(equity)
-            day_index += 1
-            continue
 
-        days_eligible += 1
+# ---------------------------------------------------------------------------
+# per-day simulation
+# ---------------------------------------------------------------------------
 
-        trades_today = 0
-        sl_directions_blocked: set = set()
-        open_pos: Optional[dict] = None
-        in_position_this_day = False
+def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dict,
+                  trades: list, equity: float) -> Tuple[float, bool]:
+    """Mutates `trades` in place, returns (new_equity, in_position_today)."""
+    cfg = p["cfg"]
+    day_dt = pd.Timestamp(day)
+    trades_today = 0
+    sl_directions_blocked: set = set()
+    open_pos: Optional[dict] = None
+    in_position_this_day = False
 
-        # per-trade replay buffer
-        candles_this_day = day_df[["open", "high", "low", "close", "volume", "ema20", "vwap"]].copy()
-        candles_this_day["ts"] = candles_this_day.index
+    candles = day_df[["open", "high", "low", "close", "volume", "ema20", "vwap"]].copy()
+    candles["ts"] = candles.index
 
-        # MAE/MFE tracking
-        max_favorable: Optional[float] = None
-        max_adverse: Optional[float] = None
+    max_favorable: Optional[float] = None
+    max_adverse: Optional[float] = None
+    hard_exit_t = time(*[int(x) for x in p["hard_exit"].split(":")])
 
-        for ts, row in day_df.iterrows():
-            tt: time = ts.time()
+    for ts, row in day_df.iterrows():
+        tt: time = ts.time()
 
-            # ---- exit logic ----
-            if open_pos:
-                in_position_this_day = True
-                premium = float(option_premium_from_underlying(
-                    pd.Series([row["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
-                ).iloc[0])
-                # update MAE/MFE in premium points
-                diff = premium - open_pos["entry_price"]
-                if max_favorable is None or diff > max_favorable:
-                    max_favorable = diff
-                if max_adverse is None or diff < max_adverse:
-                    max_adverse = diff
-
-                pnl_pct = diff / open_pos["entry_price"] * 100.0
-                exit_reason = None
-                if pnl_pct <= -sl_pct:
-                    exit_reason = "SL"
-                elif pnl_pct >= tp_pct:
-                    exit_reason = "TP"
-                elif tt >= time(*[int(x) for x in hard_exit.split(":")]):
-                    exit_reason = "HardExit"
-
-                if exit_reason:
-                    qty = open_pos["lots"] * cfg.lot_size
-                    pnl_inr = (premium - open_pos["entry_price"]) * qty
-                    equity += pnl_inr
-                    hold_min = int((ts - open_pos["entry_ts"]).total_seconds() / 60)
-
-                    # build replay candle slice (entry to exit, padded ±4 candles)
-                    entry_ts = open_pos["entry_ts"]
-                    exit_ts = ts
-                    pad = pd.Timedelta(minutes=60)
-                    slc = candles_this_day[
-                        (candles_this_day["ts"] >= entry_ts - pad) &
-                        (candles_this_day["ts"] <= exit_ts + pad)
-                    ]
-                    replay = [
-                        {
-                            "ts": r["ts"].isoformat(),
-                            "open": float(r["open"]), "high": float(r["high"]),
-                            "low": float(r["low"]), "close": float(r["close"]),
-                            "volume": int(r["volume"]),
-                            "ema20": float(r["ema20"]) if not pd.isna(r["ema20"]) else None,
-                            "vwap": float(r["vwap"]) if not pd.isna(r["vwap"]) else None,
-                        }
-                        for _, r in slc.iterrows()
-                    ]
-
-                    trade = {
-                        "idx": len(trades),
-                        "date": str(day),
-                        "day_idx": day_index,
-                        "type": open_pos["option_type"],
-                        "entry_ts": entry_ts.isoformat(),
-                        "exit_ts": exit_ts.isoformat(),
-                        "entry_time_str": entry_ts.strftime("%H:%M"),
-                        "exit_time_str": exit_ts.strftime("%H:%M"),
-                        "entry_price": round(open_pos["entry_price"], 2),
-                        "exit_price": round(premium, 2),
-                        "underlying_at_entry": round(open_pos["underlying"], 2),
-                        "underlying_at_exit": round(float(row["close"]), 2),
-                        "strike": open_pos["strike"],
-                        "quantity": qty,
-                        "lots": open_pos["lots"],
-                        "pnl": round(pnl_inr, 2),
-                        "pnl_pct": round(pnl_pct, 2),
-                        "hold_minutes": hold_min,
-                        "outcome": "win" if pnl_inr > 0 else "loss",
-                        "exit_reason": exit_reason,
-                        "regime": meta["regime"],
-                        "weekday": day_dt.weekday(),
-                        "vix_at_entry": round(open_pos["vix"], 2),
-                        "volume_ratio_at_entry": round(open_pos["volume_ratio"], 2),
-                        "adx_at_entry": round(open_pos["adx"], 2),
-                        "gap_pct": round(meta["gap_pct"], 3),
-                        "is_expiry_week": _is_expiry_week(day, cfg.expiry_weekday),
-                        "mae": round(float(max_adverse) if max_adverse is not None else 0, 2),
-                        "mfe": round(float(max_favorable) if max_favorable is not None else 0, 2),
-                        "mae_pct": round((max_adverse / open_pos["entry_price"] * 100) if max_adverse else 0, 2),
-                        "mfe_pct": round((max_favorable / open_pos["entry_price"] * 100) if max_favorable else 0, 2),
-                        "replay": replay,
-                        "filter_checks": open_pos.get("filter_checks", []),
-                        "sl_line": round(open_pos["entry_price"] * (1 - sl_pct / 100), 2),
-                        "tp_line": round(open_pos["entry_price"] * (1 + tp_pct / 100), 2),
-                    }
-                    trades.append(trade)
-                    if exit_reason == "SL":
-                        sl_directions_blocked.add(open_pos["option_type"])
-                    open_pos = None
-                    max_favorable = None
-                    max_adverse = None
-                    continue
-
-            # ---- entry logic ----
-            if open_pos is not None:
-                continue
-            if trades_today >= max_trades_per_day:
-                continue
-            if not _within(tt, entry_start, entry_end):
-                continue
-            if skip_lunch and _exclude_lunch(tt):
-                continue
-
-            try:
-                prev = day_df.loc[:ts].iloc[-2]
-            except IndexError:
-                continue
-            vix = float(row["vix"])
-            signal, reasons = evaluate_row(row, prev, cfg_dict, vix)
-            if signal is None:
-                continue
-            if signal in sl_directions_blocked:
-                continue
-
-            strike = atm_strike(cfg, float(row["close"]))
-            entry_premium = float(option_premium_from_underlying(
-                pd.Series([row["close"]]), strike, signal, vix
-            ).iloc[0])
-            lots = position_size(
-                capital=capital, risk_pct=risk_pct,
-                entry_price=entry_premium, sl_pct=sl_pct,
-                lot_size=cfg.lot_size,
-            )
-            vol_ratio = float(row["volume"]) / float(prev["volume"]) if prev["volume"] else 0.0
-            open_pos = {
-                "entry_ts": ts,
-                "entry_price": entry_premium,
-                "option_type": signal,
-                "strike": strike,
-                "lots": lots,
-                "vix": vix,
-                "regime": meta["regime"],
-                "underlying": float(row["close"]),
-                "volume_ratio": vol_ratio,
-                "adx": float(row["adx"]),
-                "filter_checks": [
-                    {"name": r["name"], "pass": r["pass"]} for r in reasons
-                ],
-            }
-            trades_today += 1
-            max_favorable = 0.0
-            max_adverse = 0.0
-
-        # end-of-day flush
+        # ---- exit logic ----
         if open_pos:
             in_position_this_day = True
-            last = day_df.iloc[-1]
             premium = float(option_premium_from_underlying(
-                pd.Series([last["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
+                pd.Series([row["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
             ).iloc[0])
-            qty = open_pos["lots"] * cfg.lot_size
-            pnl_inr = (premium - open_pos["entry_price"]) * qty
-            equity += pnl_inr
-            entry_ts = open_pos["entry_ts"]
-            exit_ts = last.name
-            pad = pd.Timedelta(minutes=60)
-            slc = candles_this_day[
-                (candles_this_day["ts"] >= entry_ts - pad) &
-                (candles_this_day["ts"] <= exit_ts + pad)
-            ]
-            replay = [
-                {
-                    "ts": r["ts"].isoformat(),
-                    "open": float(r["open"]), "high": float(r["high"]),
-                    "low": float(r["low"]), "close": float(r["close"]),
-                    "volume": int(r["volume"]),
-                    "ema20": float(r["ema20"]) if not pd.isna(r["ema20"]) else None,
-                    "vwap": float(r["vwap"]) if not pd.isna(r["vwap"]) else None,
-                }
-                for _, r in slc.iterrows()
-            ]
-            trades.append({
-                "idx": len(trades),
-                "date": str(day),
-                "day_idx": day_index,
-                "type": open_pos["option_type"],
-                "entry_ts": entry_ts.isoformat(),
-                "exit_ts": exit_ts.isoformat(),
-                "entry_time_str": entry_ts.strftime("%H:%M"),
-                "exit_time_str": exit_ts.strftime("%H:%M"),
-                "entry_price": round(open_pos["entry_price"], 2),
-                "exit_price": round(premium, 2),
-                "underlying_at_entry": round(open_pos["underlying"], 2),
-                "underlying_at_exit": round(float(last["close"]), 2),
-                "strike": open_pos["strike"],
-                "quantity": qty,
-                "lots": open_pos["lots"],
-                "pnl": round(pnl_inr, 2),
-                "pnl_pct": round((premium - open_pos["entry_price"]) / open_pos["entry_price"] * 100, 2),
-                "hold_minutes": int((exit_ts - entry_ts).total_seconds() / 60),
-                "outcome": "win" if pnl_inr > 0 else "loss",
-                "exit_reason": "HardExit",
-                "regime": meta["regime"],
-                "weekday": day_dt.weekday(),
-                "vix_at_entry": round(open_pos["vix"], 2),
-                "volume_ratio_at_entry": round(open_pos["volume_ratio"], 2),
-                "adx_at_entry": round(open_pos["adx"], 2),
-                "gap_pct": round(meta["gap_pct"], 3),
-                "is_expiry_week": _is_expiry_week(day, cfg.expiry_weekday),
-                "mae": round(float(max_adverse) if max_adverse is not None else 0, 2),
-                "mfe": round(float(max_favorable) if max_favorable is not None else 0, 2),
-                "mae_pct": round((max_adverse / open_pos["entry_price"] * 100) if max_adverse else 0, 2),
-                "mfe_pct": round((max_favorable / open_pos["entry_price"] * 100) if max_favorable else 0, 2),
-                "replay": replay,
-                "filter_checks": open_pos.get("filter_checks", []),
-                "sl_line": round(open_pos["entry_price"] * (1 - sl_pct / 100), 2),
-                "tp_line": round(open_pos["entry_price"] * (1 + tp_pct / 100), 2),
-            })
-            open_pos = None
-            max_favorable = None
-            max_adverse = None
+            diff = premium - open_pos["entry_price"]
+            if max_favorable is None or diff > max_favorable:
+                max_favorable = diff
+            if max_adverse is None or diff < max_adverse:
+                max_adverse = diff
 
-        if in_position_this_day:
-            days_in_position += 1
-        equity_curve.append(round(equity, 2))
-        day_index += 1
+            pnl_pct = diff / open_pos["entry_price"] * 100.0
+            exit_reason = None
+            if pnl_pct <= -p["sl_pct"]:
+                exit_reason = "SL"
+            elif pnl_pct >= p["tp_pct"]:
+                exit_reason = "TP"
+            elif tt >= hard_exit_t:
+                exit_reason = "HardExit"
 
-    # =================================================================
-    # METRICS
-    # =================================================================
+            if exit_reason:
+                trade = _build_trade(
+                    idx=len(trades), day=day, day_idx=day_idx, day_dt=day_dt, meta=meta,
+                    open_pos=open_pos, exit_ts=ts, exit_price=premium, exit_reason=exit_reason,
+                    underlying_at_exit=float(row["close"]),
+                    max_adverse=max_adverse, max_favorable=max_favorable,
+                    cfg=cfg, sl_pct=p["sl_pct"], tp_pct=p["tp_pct"], candles=candles,
+                )
+                trades.append(trade)
+                equity += trade["pnl"]
+                if exit_reason == "SL":
+                    sl_directions_blocked.add(open_pos["option_type"])
+                open_pos = None
+                max_favorable = None
+                max_adverse = None
+                continue
+
+        # ---- entry logic ----
+        if open_pos is not None:
+            continue
+        if trades_today >= p["max_trades_per_day"]:
+            continue
+        if not _within(tt, p["entry_start"], p["entry_end"]):
+            continue
+        if p["skip_lunch"] and _exclude_lunch(tt):
+            continue
+
+        try:
+            prev = day_df.loc[:ts].iloc[-2]
+        except IndexError:
+            continue
+        vix = float(row["vix"])
+        signal, reasons = evaluate_row(row, prev, p["cfg_dict"], vix)
+        if signal is None:
+            continue
+        if signal in sl_directions_blocked:
+            continue
+
+        strike = atm_strike(cfg, float(row["close"]))
+        entry_premium = float(option_premium_from_underlying(
+            pd.Series([row["close"]]), strike, signal, vix
+        ).iloc[0])
+        lots = position_size(
+            capital=p["capital"], risk_pct=p["risk_pct"],
+            entry_price=entry_premium, sl_pct=p["sl_pct"],
+            lot_size=cfg.lot_size,
+        )
+        vol_ratio = float(row["volume"]) / float(prev["volume"]) if prev["volume"] else 0.0
+        open_pos = {
+            "entry_ts": ts,
+            "entry_price": entry_premium,
+            "option_type": signal,
+            "strike": strike,
+            "lots": lots,
+            "vix": vix,
+            "regime": meta["regime"],
+            "underlying": float(row["close"]),
+            "volume_ratio": vol_ratio,
+            "adx": float(row["adx"]),
+            "filter_checks": [{"name": r["name"], "pass": r["pass"]} for r in reasons],
+        }
+        trades_today += 1
+        max_favorable = 0.0
+        max_adverse = 0.0
+
+    # end-of-day flush
+    if open_pos:
+        in_position_this_day = True
+        last = day_df.iloc[-1]
+        premium = float(option_premium_from_underlying(
+            pd.Series([last["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
+        ).iloc[0])
+        trade = _build_trade(
+            idx=len(trades), day=day, day_idx=day_idx, day_dt=day_dt, meta=meta,
+            open_pos=open_pos, exit_ts=last.name, exit_price=premium, exit_reason="HardExit",
+            underlying_at_exit=float(last["close"]),
+            max_adverse=max_adverse, max_favorable=max_favorable,
+            cfg=cfg, sl_pct=p["sl_pct"], tp_pct=p["tp_pct"], candles=candles,
+        )
+        trades.append(trade)
+        equity += trade["pnl"]
+
+    return equity, in_position_this_day
+
+
+# ---------------------------------------------------------------------------
+# aggregate metrics
+# ---------------------------------------------------------------------------
+
+def _compute_core_metrics(trades: list, capital: float, equity: float, equity_curve: list) -> dict:
     total = len(trades)
     wins = [t for t in trades if t["pnl"] > 0]
     losses = [t for t in trades if t["pnl"] <= 0]
-    win_count = len(wins)
-    loss_count = len(losses)
+    win_count, loss_count = len(wins), len(losses)
     win_rate = (win_count / total * 100) if total else 0.0
     gross_win = sum(t["pnl"] for t in wins)
     gross_loss = abs(sum(t["pnl"] for t in losses))
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else (gross_win if gross_win > 0 else 0.0)
-    max_dd_pct = max([abs(d) for d in drawdown_series(equity_curve)] or [0.0])
-    max_dd_pct = float(max_dd_pct)
-
+    max_dd_pct = float(max([abs(d) for d in drawdown_series(equity_curve)] or [0.0]))
     net_return_pct = (equity - capital) / capital * 100.0 if capital else 0.0
     avg_hold = float(np.mean([t["hold_minutes"] for t in trades])) if trades else 0.0
-    max_consec_loss = 0
-    streak = 0
-    max_consec_win = 0
-    win_streak = 0
+
+    max_consec_loss = max_consec_win = streak = win_streak = 0
     for t in trades:
         if t["pnl"] <= 0:
             streak += 1
@@ -490,27 +431,17 @@ def run_backtest(params: dict) -> dict:
     expectancy = ((win_rate / 100) * avg_win_pct) - (loss_rate * avg_loss_pct)
     rr = (avg_win_pct / avg_loss_pct) if avg_loss_pct > 0 else 0.0
 
-    # advanced
-    daily_rets = daily_returns_from_equity(equity_curve)
-    sharpe = sharpe_ratio(daily_rets)
-    sortino = sortino_ratio(daily_rets)
-    calmar = calmar_ratio(net_return_pct, max_dd_pct)
-    rec_factor = recovery_factor(equity - capital, max_dd_pct * capital / 100)
-    max_dd_dur = max_dd_duration_days(equity_curve)
-    avg_dd_dur = avg_dd_duration_days(equity_curve)
-    waterfall = drawdown_waterfall(equity_curve, top_n=6)
-    dd_series = drawdown_series(equity_curve)
-    roll_sharpe = rolling_sharpe(daily_rets, window=30)
-    roll_vol = rolling_volatility(daily_rets, window=20)
-    cagr_pct = cagr(capital, equity, len(equity_curve))
-    bench = benchmark_curve(underlying_close_by_day, capital)
-    exposure = (days_in_position / max(1, len(equity_curve))) * 100.0
-    avg_mae = float(np.mean([t["mae_pct"] for t in trades])) if trades else 0.0
-    avg_mfe = float(np.mean([t["mfe_pct"] for t in trades])) if trades else 0.0
-    skew = skewness([t["pnl_pct"] for t in trades])
-    kurt = kurtosis([t["pnl_pct"] for t in trades])
+    return {
+        "total": total, "win_count": win_count, "loss_count": loss_count,
+        "win_rate": win_rate, "profit_factor": profit_factor,
+        "max_dd_pct": max_dd_pct, "net_return_pct": net_return_pct,
+        "avg_hold": avg_hold,
+        "max_consec_loss": max_consec_loss, "max_consec_win": max_consec_win,
+        "expectancy": expectancy, "rr": rr,
+    }
 
-    # monthly P&L
+
+def _compute_heatmaps(trades: list, capital: float) -> dict:
     monthly: dict = {}
     for t in trades:
         m = t["date"][:7]
@@ -520,7 +451,6 @@ def run_backtest(params: dict) -> dict:
         for k, v in sorted(monthly.items())
     ]
 
-    # monthly heatmap (year × month)
     heat: dict = {}
     for t in trades:
         y, m = int(t["date"][:4]), int(t["date"][5:7])
@@ -534,8 +464,7 @@ def run_backtest(params: dict) -> dict:
             row["months"].append({"month": m, "pnl": round(v, 2) if v is not None else None})
         heatmap.append(row)
 
-    # weekday × hour heatmap
-    wh = {}
+    wh: dict = {}
     for t in trades:
         w = t["weekday"]
         h = int(t["entry_time_str"].split(":")[0])
@@ -551,61 +480,135 @@ def run_backtest(params: dict) -> dict:
                 "total_pnl": round(float(np.sum(arr)) if arr else 0, 2),
             })
 
-    # regime breakdown
-    regime_break: dict = {}
+    return {"monthly_pnl": monthly_pnl, "heatmap": heatmap, "wh_heatmap": wh_heatmap}
+
+
+def _compute_regime_breakdown(trades: list, equity: float, capital: float) -> dict:
+    out: dict = {}
     for r in ("trending", "sideways", "high_vix"):
         rtrades = [t for t in trades if t["regime"] == r]
         rw = sum(1 for t in rtrades if t["pnl"] > 0)
         pnl = sum(t["pnl"] for t in rtrades)
-        regime_break[r] = {
+        out[r] = {
             "win_rate": round((rw / len(rtrades) * 100) if rtrades else 0.0, 2),
             "trades": len(rtrades),
             "pnl": round(pnl, 2),
             "contribution_pct": round((pnl / (equity - capital) * 100) if (equity - capital) != 0 else 0, 2),
         }
+    return out
 
-    # regime ribbon: one entry per day
-    regime_ribbon = []
-    for i, (d, _) in enumerate(day_groups):
-        regime_ribbon.append({"idx": i, "regime": day_meta[d]["regime"], "vix": round(day_meta[d]["vix"], 2)})
 
-    # last 50 trades for the journal table (full payload)
+# ---------------------------------------------------------------------------
+# main entrypoint
+# ---------------------------------------------------------------------------
+
+def run_backtest(params: dict) -> dict:
+    p = _parse_params(params)
+    cfg = p["cfg"]
+
+    # ---- data ----
+    df, data_source = _load_market_frame(
+        cfg, p["period_days"], p["anchor_price"], p["seed"], p["cfg_dict"]["ema_period"],
+    )
+    day_meta = _build_day_meta(df)
+    day_groups = list(df.groupby("day"))
+
+    # ---- simulate ----
+    trades: list = []
+    equity = p["capital"]
+    equity_curve: list[float] = []
+    underlying_close_by_day: list = []
+    days_in_position = 0
+    days_eligible = 0
+
+    for day_idx, (day, day_df) in enumerate(day_groups):
+        meta = day_meta[day]
+        day_dt = pd.Timestamp(day)
+        underlying_close_by_day.append(meta["close"])
+
+        # filter gates: date window → legacy regime → event filters
+        if p["d_from"] and p["d_to"] and (day < p["d_from"] or day > p["d_to"]):
+            equity_curve.append(equity)
+            continue
+        if p["regime_filter"] not in ("all", None, "") and meta["regime"] != p["regime_filter"]:
+            equity_curve.append(equity)
+            continue
+        if not _apply_event_filters(meta["regime"], meta["vix"], meta["gap_pct"],
+                                    day_dt, cfg.expiry_weekday, p["event_filters"]):
+            equity_curve.append(equity)
+            continue
+
+        days_eligible += 1
+        equity, in_pos = _simulate_day(
+            day=day, day_df=day_df, day_idx=day_idx, meta=meta, p=p,
+            trades=trades, equity=equity,
+        )
+        if in_pos:
+            days_in_position += 1
+        equity_curve.append(round(equity, 2))
+
+    # ---- aggregate metrics ----
+    core = _compute_core_metrics(trades, p["capital"], equity, equity_curve)
+    daily_rets = daily_returns_from_equity(equity_curve)
+    sharpe = sharpe_ratio(daily_rets)
+    sortino = sortino_ratio(daily_rets)
+    calmar = calmar_ratio(core["net_return_pct"], core["max_dd_pct"])
+    rec_factor = recovery_factor(equity - p["capital"], core["max_dd_pct"] * p["capital"] / 100)
+    max_dd_dur = max_dd_duration_days(equity_curve)
+    avg_dd_dur = avg_dd_duration_days(equity_curve)
+    waterfall = drawdown_waterfall(equity_curve, top_n=6)
+    dd_series = drawdown_series(equity_curve)
+    roll_sharpe = rolling_sharpe(daily_rets, window=30)
+    roll_vol = rolling_volatility(daily_rets, window=20)
+    cagr_pct = cagr(p["capital"], equity, len(equity_curve))
+    bench = benchmark_curve(underlying_close_by_day, p["capital"])
+    exposure = (days_in_position / max(1, len(equity_curve))) * 100.0
+    avg_mae = float(np.mean([t["mae_pct"] for t in trades])) if trades else 0.0
+    avg_mfe = float(np.mean([t["mfe_pct"] for t in trades])) if trades else 0.0
+    skew = skewness([t["pnl_pct"] for t in trades])
+    kurt = kurtosis([t["pnl_pct"] for t in trades])
+
+    heatmaps = _compute_heatmaps(trades, p["capital"])
+    regime_break = _compute_regime_breakdown(trades, equity, p["capital"])
+
+    regime_ribbon = [
+        {"idx": i, "regime": day_meta[d]["regime"], "vix": round(day_meta[d]["vix"], 2)}
+        for i, (d, _) in enumerate(day_groups)
+    ]
     trade_log_full = trades[-50:]
-    # last 20 for the compact display
     trade_log = list(reversed(trade_log_full[-20:]))
 
-    # insights + health score
     insights = generate_insights(trades, waterfall)
     health = health_score(
         sharpe=sharpe,
-        max_dd_pct=max_dd_pct,
+        max_dd_pct=core["max_dd_pct"],
         rolling_sharpe_series=roll_sharpe,
-        total_trades=total,
+        total_trades=core["total"],
         regime_breakdown=regime_break,
     )
 
     return {
         # ---- classic metrics (preserved) ----
-        "instrument": instrument,
+        "instrument": p["instrument"],
         "lot_size": cfg.lot_size,
         "strike_step": cfg.strike_step,
         "expiry": cfg.expiry_label,
-        "capital": capital,
+        "capital": p["capital"],
         "final_equity": round(equity, 2),
-        "total_trades": total,
-        "win_count": win_count,
-        "loss_count": loss_count,
-        "win_rate": round(win_rate, 2),
-        "profit_factor": round(profit_factor, 2),
-        "max_drawdown_pct": round(max_dd_pct, 2),
-        "net_return_pct": round(net_return_pct, 2),
-        "avg_hold_minutes": round(avg_hold, 1),
-        "max_consecutive_losses": max_consec_loss,
-        "max_consecutive_wins": max_consec_win,
-        "expectancy_per_trade": round(expectancy, 2),
-        "rr_ratio": round(rr, 2),
+        "total_trades": core["total"],
+        "win_count": core["win_count"],
+        "loss_count": core["loss_count"],
+        "win_rate": round(core["win_rate"], 2),
+        "profit_factor": round(core["profit_factor"], 2),
+        "max_drawdown_pct": round(core["max_dd_pct"], 2),
+        "net_return_pct": round(core["net_return_pct"], 2),
+        "avg_hold_minutes": round(core["avg_hold"], 1),
+        "max_consecutive_losses": core["max_consec_loss"],
+        "max_consecutive_wins": core["max_consec_win"],
+        "expectancy_per_trade": round(core["expectancy"], 2),
+        "rr_ratio": round(core["rr"], 2),
         "equity_curve": equity_curve,
-        "monthly_pnl": monthly_pnl,
+        "monthly_pnl": heatmaps["monthly_pnl"],
         "trade_log": trade_log,
         "trade_log_full": trade_log_full,
         "regime_breakdown": regime_break,
@@ -632,20 +635,20 @@ def run_backtest(params: dict) -> dict:
         "benchmark_curve": bench,
         "regime_ribbon": regime_ribbon,
         "daily_returns": daily_rets,
-        "monthly_heatmap": heatmap,
-        "weekday_hour_heatmap": wh_heatmap,
+        "monthly_heatmap": heatmaps["heatmap"],
+        "weekday_hour_heatmap": heatmaps["wh_heatmap"],
         # ---- intelligence ----
         "insights": insights,
         "health_score": health,
         # ---- echo applied params (for UI) ----
         "applied": {
-            "from_date": from_date,
-            "to_date": to_date,
-            "event_filters": event_filters,
-            "session_filter": session_filter,
-            "regime": regime_filter,
+            "from_date": p["from_date"],
+            "to_date": p["to_date"],
+            "event_filters": p["event_filters"],
+            "session_filter": p["session_filter"],
+            "regime": p["regime_filter"],
         },
-        # ---- data provenance (Phase 9 — backtest now consumes get_market_data) ----
+        # ---- data provenance ----
         "data_source": data_source,
-        "anchor_meta": params.get("anchor_meta"),
+        "anchor_meta": p["anchor_meta"],
     }

@@ -153,7 +153,7 @@ export default function Journal() {
                             <YAxis tick={{ fontSize: 11, fill: "#94A3B8" }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`} />
                             <Tooltip formatter={(v) => [fmtINR(v, true), "P&L"]} />
                             <Bar dataKey="pnl">
-                                {byWeekday.map((b, i) => <Cell key={i} fill={b.pnl >= 0 ? "#00C07F" : "#E85B5B"} />)}
+                                {byWeekday.map((b) => <Cell key={b.day} fill={b.pnl >= 0 ? "#00C07F" : "#E85B5B"} />)}
                             </Bar>
                         </BarChart>
                     </ResponsiveContainer>
