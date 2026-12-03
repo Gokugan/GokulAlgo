@@ -78,6 +78,10 @@ class ConfigPatch(BaseModel):
     paper_trade: Optional[bool] = None
     kite_api_key: Optional[str] = None
     kite_api_secret: Optional[str] = None
+    use_opening_range: Optional[bool] = None
+    opening_range_minutes: Optional[int] = None
+    slippage_pct: Optional[float] = None
+    brokerage_per_order: Optional[float] = None
 
 
 class LoginPayload(BaseModel):
@@ -108,6 +112,13 @@ class BacktestPayload(BaseModel):
     to_date: Optional[str] = None
     event_filters: list[str] = []          # high_vix, low_vix, trending, sideways, bullish, bearish, expiry_week, gap_up, gap_down, dow_0..dow_4
     session_filter: Optional[str] = None   # all | morning | power_hour | exclude_lunch
+    # ---- honesty layer ----
+    include_costs: bool = True             # slippage + statutory charges deducted from P&L
+    slippage_pct: float = 0.5              # per side, % of premium
+    brokerage_per_order: float = 20.0
+    use_opening_range: bool = True         # breakout vs the real 09:15-09:30 range
+    opening_range_minutes: int = 15
+    option_price_source: str = "auto"      # auto | modelled | kite
 
 
 # ---------- routes ----------

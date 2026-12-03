@@ -6,7 +6,7 @@ import pandas as pd
 import pytz
 
 from instruments import InstrumentConfig, atm_strike, next_expiry_for, option_symbol, format_expiry
-from indicators import add_indicators
+from indicators import add_indicators, add_opening_range
 from synthetic import generate_underlying
 
 IST = pytz.timezone("Asia/Kolkata")
@@ -34,14 +34,32 @@ def evaluate_row(row: pd.Series, prev: pd.Series, cfg_dict: dict, vix: float) ->
     vwap_v = float(row["vwap"])
     ema_v = float(row["ema20"])
     adx_v = float(row["adx"])
-    prev_high = float(prev["high"])
-    prev_low = float(prev["low"])
     prev_vol = float(prev["volume"]) if prev["volume"] else 1.0
     cur_vol = float(row["volume"])
     vol_ratio = cur_vol / prev_vol if prev_vol else 0
 
+    # Breakout reference: the real opening range (09:15 + opening_range_minutes)
+    # when enabled and available; otherwise the previous candle's high/low.
+    use_or = bool(cfg_dict.get("use_opening_range", False))
+    or_high = row.get("or_high")
+    or_low = row.get("or_low")
+    have_or = use_or and or_high is not None and or_low is not None \
+        and not pd.isna(or_high) and not pd.isna(or_low)
+    if have_or:
+        ref_high, ref_low = float(or_high), float(or_low)
+        bull_break_name = "Opening range breakout"
+        bear_break_name = "Opening range breakdown"
+        bull_break_detail = f"close {close:.2f} > or_high {ref_high:.2f}"
+        bear_break_detail = f"close {close:.2f} < or_low {ref_low:.2f}"
+    else:
+        ref_high, ref_low = float(prev["high"]), float(prev["low"])
+        bull_break_name = "ORB breakout up"
+        bear_break_name = "ORB breakdown"
+        bull_break_detail = f"close {close:.2f} > prev_high {ref_high:.2f}"
+        bear_break_detail = f"close {close:.2f} < prev_low {ref_low:.2f}"
+
     bull_reasons = [
-        {"name": "ORB breakout up", "pass": close > prev_high, "detail": f"close {close:.2f} > prev_high {prev_high:.2f}"},
+        {"name": bull_break_name, "pass": close > ref_high, "detail": bull_break_detail},
         {"name": "Above VWAP", "pass": close > vwap_v, "detail": f"close {close:.2f} > vwap {vwap_v:.2f}"},
         {"name": "Above EMA20", "pass": close > ema_v, "detail": f"close {close:.2f} > ema {ema_v:.2f}"},
         {"name": f"Volume > {vol_mult}x prev", "pass": vol_ratio > vol_mult, "detail": f"ratio {vol_ratio:.2f}"},
@@ -49,7 +67,7 @@ def evaluate_row(row: pd.Series, prev: pd.Series, cfg_dict: dict, vix: float) ->
         {"name": f"VIX > {vix_min}", "pass": vix > vix_min, "detail": f"vix {vix:.2f}"},
     ]
     bear_reasons = [
-        {"name": "ORB breakdown", "pass": close < prev_low, "detail": f"close {close:.2f} < prev_low {prev_low:.2f}"},
+        {"name": bear_break_name, "pass": close < ref_low, "detail": bear_break_detail},
         {"name": "Below VWAP", "pass": close < vwap_v, "detail": f"close {close:.2f} < vwap {vwap_v:.2f}"},
         {"name": "Below EMA20", "pass": close < ema_v, "detail": f"close {close:.2f} < ema {ema_v:.2f}"},
         {"name": f"Volume > {vol_mult}x prev", "pass": vol_ratio > vol_mult, "detail": f"ratio {vol_ratio:.2f}"},
@@ -80,6 +98,8 @@ def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: 
     df, data_source = get_market_data(cfg, days=3, anchor_price=anchor_price,
                                        seed=int(datetime.now().timestamp()) % 10000)
     df = add_indicators(df, ema_period=cfg_dict.get("ema_period", 20))
+    if cfg_dict.get("use_opening_range", False):
+        df = add_opening_range(df, minutes=int(cfg_dict.get("opening_range_minutes", 15)))
     # take last two valid rows
     valid = df.dropna(subset=["ema20", "vwap", "adx"]).iloc[-2:]
     if len(valid) < 2:
@@ -113,6 +133,9 @@ def compute_current_signal(cfg: InstrumentConfig, cfg_dict: dict, vix_override: 
             "vix": round(float(vix), 2),
             "volume_ratio": round(float(cur["volume"]) / float(prev["volume"]) if prev["volume"] else 0, 2),
         },
+        "breakout_reference": "opening_range" if any(
+            r["name"] in ("Opening range breakout", "Opening range breakdown") for r in reasons
+        ) else "prev_candle",
         "atm_strike": strike,
         "expiry": format_expiry(expiry),
         "spot": round(spot, 2),

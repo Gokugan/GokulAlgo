@@ -50,6 +50,11 @@ DEFAULT_CONFIG = {
     "paper_trade": True,
     "kite_api_key": "",
     "kite_api_secret": "",
+    # ---- honesty layer ----
+    "use_opening_range": True,       # real 09:15-09:30 range as breakout reference
+    "opening_range_minutes": 15,
+    "slippage_pct": 0.5,             # per side, % of premium
+    "brokerage_per_order": 20.0,     # flat Rs per executed order
 }
 
 

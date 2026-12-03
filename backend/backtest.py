@@ -20,11 +20,15 @@ import pandas as pd
 import numpy as np
 import pytz
 
-from instruments import InstrumentConfig, get_instrument, atm_strike
-from indicators import add_indicators
-from synthetic import option_premium_from_underlying
+from instruments import InstrumentConfig, get_instrument, atm_strike, next_expiry_for
+from indicators import add_indicators, add_opening_range
 from market_data import get_market_data
 from strategy import evaluate_row, position_size
+from costs import (
+    apply_slippage, round_trip_charges, describe_assumptions,
+    DEFAULT_SLIPPAGE_PCT, DEFAULT_BROKERAGE_PER_ORDER,
+)
+from option_prices import ModelledOptionSeries, get_option_data
 from analytics import (
     sharpe_ratio, sortino_ratio, calmar_ratio, recovery_factor,
     drawdown_series, drawdown_waterfall, max_dd_duration_days, avg_dd_duration_days,
@@ -160,11 +164,21 @@ def _parse_params(params: dict) -> dict:
         "event_filters": event_filters,
         "anchor_price": params.get("anchor_price"),
         "anchor_meta": params.get("anchor_meta"),
+        # ---- honesty layer: real costs + real opening range + premium provenance ----
+        "include_costs": bool(params.get("include_costs", True)),
+        "slippage_pct": float(params.get("slippage_pct", DEFAULT_SLIPPAGE_PCT)),
+        "brokerage_per_order": float(params.get("brokerage_per_order", DEFAULT_BROKERAGE_PER_ORDER)),
+        "use_opening_range": bool(params.get("use_opening_range", True)),
+        "opening_range_minutes": int(params.get("opening_range_minutes", 15)),
+        # auto: real Kite option candles when reachable, labelled MODELLED otherwise
+        "option_price_source": params.get("option_price_source", "auto"),
         "cfg_dict": {
             "ema_period": int(params.get("ema_period", 20)),
             "volume_multiplier": float(params.get("volume_multiplier", 1.5)),
             "adx_min": float(params.get("adx_min", 20)),
             "vix_min": float(params.get("vix_min", 13.0)),
+            "use_opening_range": bool(params.get("use_opening_range", True)),
+            "opening_range_minutes": int(params.get("opening_range_minutes", 15)),
         },
     }
 
@@ -173,9 +187,13 @@ def _parse_params(params: dict) -> dict:
 # data preparation
 # ---------------------------------------------------------------------------
 
-def _load_market_frame(cfg: InstrumentConfig, period_days: int, anchor_price, seed: int, ema_period: int) -> Tuple[pd.DataFrame, str]:
+def _load_market_frame(cfg: InstrumentConfig, period_days: int, anchor_price, seed: int,
+                       ema_period: int, use_opening_range: bool = False,
+                       opening_range_minutes: int = 15) -> Tuple[pd.DataFrame, str]:
     df, data_source = get_market_data(cfg, days=period_days + 5, anchor_price=anchor_price, seed=seed)
     df = add_indicators(df, ema_period=ema_period)
+    if use_opening_range:
+        df = add_opening_range(df, minutes=opening_range_minutes)
     df = df.dropna(subset=["ema20", "vwap", "adx", "prev_high", "prev_low", "prev_volume"]).copy()
     df["day"] = df.index.date
     return df, data_source
@@ -222,11 +240,22 @@ def _build_replay(candles: pd.DataFrame, entry_ts: pd.Timestamp, exit_ts: pd.Tim
 def _build_trade(*, idx: int, day, day_idx: int, day_dt: pd.Timestamp, meta: dict,
                  open_pos: dict, exit_ts: pd.Timestamp, exit_price: float, exit_reason: str,
                  underlying_at_exit: float, max_adverse: Optional[float], max_favorable: Optional[float],
-                 cfg: InstrumentConfig, sl_pct: float, tp_pct: float, candles: pd.DataFrame) -> dict:
+                 cfg: InstrumentConfig, sl_pct: float, tp_pct: float, candles: pd.DataFrame,
+                 costs_ctx: dict) -> dict:
     entry_ts = open_pos["entry_ts"]
     qty = open_pos["lots"] * cfg.lot_size
-    pnl_inr = (exit_price - open_pos["entry_price"]) * qty
+    # entry_price / exit_price are post-slippage fills
+    gross_pnl = (exit_price - open_pos["entry_price"]) * qty
     pnl_pct = (exit_price - open_pos["entry_price"]) / open_pos["entry_price"] * 100.0
+    charges = None
+    net_pnl = gross_pnl
+    if costs_ctx.get("include_costs", True):
+        charges = round_trip_charges(
+            buy_price=open_pos["entry_price"], sell_price=exit_price, qty=qty,
+            exchange=cfg.options_exchange,
+            brokerage_per_order=costs_ctx.get("brokerage_per_order", DEFAULT_BROKERAGE_PER_ORDER),
+        )
+        net_pnl = gross_pnl - charges["total"]
     replay = _build_replay(candles, entry_ts, exit_ts)
     return {
         "idx": idx,
@@ -244,10 +273,13 @@ def _build_trade(*, idx: int, day, day_idx: int, day_dt: pd.Timestamp, meta: dic
         "strike": open_pos["strike"],
         "quantity": qty,
         "lots": open_pos["lots"],
-        "pnl": round(pnl_inr, 2),
+        "pnl": round(net_pnl, 2),
+        "gross_pnl": round(gross_pnl, 2),
+        "charges": charges,
         "pnl_pct": round(pnl_pct, 2),
+        "option_price_source": open_pos.get("price_source", "MODELLED"),
         "hold_minutes": int((exit_ts - entry_ts).total_seconds() / 60),
-        "outcome": "win" if pnl_inr > 0 else "loss",
+        "outcome": "win" if net_pnl > 0 else "loss",
         "exit_reason": exit_reason,
         "regime": meta["regime"],
         "weekday": day_dt.weekday(),
@@ -271,10 +303,47 @@ def _build_trade(*, idx: int, day, day_idx: int, day_dt: pd.Timestamp, meta: dic
 # per-day simulation
 # ---------------------------------------------------------------------------
 
+def _day_expiry(cfg: InstrumentConfig, day) -> object:
+    """The weekly expiry a trader would have bought on `day` (a date)."""
+    anchor = IST.localize(datetime.combine(day, time(9, 15)))
+    return next_expiry_for(cfg, now=anchor)
+
+
+def _resolve_series(p: dict, option_data, cfg: InstrumentConfig, *, day, strike: int,
+                    signal: str, vix: float, ts, spot: float):
+    """Pick the premium series for one trade.
+    Returns (series, source). Real Kite candles when configured and reachable;
+    otherwise the modelled formula - always labelled."""
+    if option_data is not None and p["option_price_source"] != "modelled":
+        try:
+            series = option_data.day_series(cfg, strike, signal, _day_expiry(cfg, day), day)
+        except Exception:
+            series = None
+        if series is not None:
+            probe = series.price_at(ts, spot=spot, vix=vix)
+            if probe is not None and probe > 0:
+                return series, "KITE_HISTORICAL"
+    return ModelledOptionSeries(strike, signal, vix), "MODELLED"
+
+
+def _series_price(series, fallback: ModelledOptionSeries, *, ts, spot: float, vix: float):
+    """Price from the chosen series; None -> modelled fallback (flags MIXED)."""
+    price = series.price_at(ts, spot=spot, vix=vix)
+    degraded = False
+    if price is None or price <= 0:
+        price = fallback.price_at(ts, spot=spot, vix=vix)
+        degraded = True
+    return float(price), degraded
+
+
 def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dict,
-                  trades: list, equity: float) -> Tuple[float, bool]:
+                  trades: list, equity: float, option_data=None) -> Tuple[float, bool]:
     """Mutates `trades` in place, returns (new_equity, in_position_today)."""
     cfg = p["cfg"]
+    costs_ctx = {
+        "include_costs": p["include_costs"],
+        "brokerage_per_order": p["brokerage_per_order"],
+    }
     day_dt = pd.Timestamp(day)
     trades_today = 0
     sl_directions_blocked: set = set()
@@ -294,9 +363,13 @@ def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dic
         # ---- exit logic ----
         if open_pos:
             in_position_this_day = True
-            premium = float(option_premium_from_underlying(
-                pd.Series([row["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
-            ).iloc[0])
+            raw_exit, degraded = _series_price(
+                open_pos["series"], open_pos["fallback_series"],
+                ts=ts, spot=float(row["close"]), vix=float(row["vix"]),
+            )
+            if degraded:
+                open_pos["price_source"] = "MIXED"
+            premium = apply_slippage(raw_exit, "SELL", p["slippage_pct"])
             diff = premium - open_pos["entry_price"]
             if max_favorable is None or diff > max_favorable:
                 max_favorable = diff
@@ -319,6 +392,7 @@ def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dic
                     underlying_at_exit=float(row["close"]),
                     max_adverse=max_adverse, max_favorable=max_favorable,
                     cfg=cfg, sl_pct=p["sl_pct"], tp_pct=p["tp_pct"], candles=candles,
+                    costs_ctx=costs_ctx,
                 )
                 trades.append(trade)
                 equity += trade["pnl"]
@@ -350,10 +424,18 @@ def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dic
         if signal in sl_directions_blocked:
             continue
 
-        strike = atm_strike(cfg, float(row["close"]))
-        entry_premium = float(option_premium_from_underlying(
-            pd.Series([row["close"]]), strike, signal, vix
-        ).iloc[0])
+        spot = float(row["close"])
+        strike = atm_strike(cfg, spot)
+        series, price_source = _resolve_series(
+            p, option_data, cfg, day=day, strike=strike, signal=signal,
+            vix=vix, ts=ts, spot=spot,
+        )
+        fallback_series = ModelledOptionSeries(strike, signal, vix)
+        raw_entry = series.price_at(ts, spot=spot, vix=vix)
+        if raw_entry is None or raw_entry <= 0:
+            raw_entry = fallback_series.price_at(ts, spot=spot, vix=vix)
+            price_source = "MIXED" if price_source == "KITE_HISTORICAL" else "MODELLED"
+        entry_premium = apply_slippage(float(raw_entry), "BUY", p["slippage_pct"])
         lots = position_size(
             capital=p["capital"], risk_pct=p["risk_pct"],
             entry_price=entry_premium, sl_pct=p["sl_pct"],
@@ -368,10 +450,13 @@ def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dic
             "lots": lots,
             "vix": vix,
             "regime": meta["regime"],
-            "underlying": float(row["close"]),
+            "underlying": spot,
             "volume_ratio": vol_ratio,
             "adx": float(row["adx"]),
             "filter_checks": [{"name": r["name"], "pass": r["pass"]} for r in reasons],
+            "series": series,
+            "fallback_series": fallback_series,
+            "price_source": price_source,
         }
         trades_today += 1
         max_favorable = 0.0
@@ -381,15 +466,20 @@ def _simulate_day(*, day, day_df: pd.DataFrame, day_idx: int, meta: dict, p: dic
     if open_pos:
         in_position_this_day = True
         last = day_df.iloc[-1]
-        premium = float(option_premium_from_underlying(
-            pd.Series([last["close"]]), open_pos["strike"], open_pos["option_type"], open_pos["vix"]
-        ).iloc[0])
+        raw_exit, degraded = _series_price(
+            open_pos["series"], open_pos["fallback_series"],
+            ts=last.name, spot=float(last["close"]), vix=float(last["vix"]),
+        )
+        if degraded:
+            open_pos["price_source"] = "MIXED"
+        premium = apply_slippage(raw_exit, "SELL", p["slippage_pct"])
         trade = _build_trade(
             idx=len(trades), day=day, day_idx=day_idx, day_dt=day_dt, meta=meta,
             open_pos=open_pos, exit_ts=last.name, exit_price=premium, exit_reason="HardExit",
             underlying_at_exit=float(last["close"]),
             max_adverse=max_adverse, max_favorable=max_favorable,
             cfg=cfg, sl_pct=p["sl_pct"], tp_pct=p["tp_pct"], candles=candles,
+            costs_ctx=costs_ctx,
         )
         trades.append(trade)
         equity += trade["pnl"]
@@ -509,9 +599,26 @@ def run_backtest(params: dict) -> dict:
     # ---- data ----
     df, data_source = _load_market_frame(
         cfg, p["period_days"], p["anchor_price"], p["seed"], p["cfg_dict"]["ema_period"],
+        use_opening_range=p["use_opening_range"],
+        opening_range_minutes=p["opening_range_minutes"],
     )
     day_meta = _build_day_meta(df)
     day_groups = list(df.groupby("day"))
+
+    # Real option quotes are only possible when the underlying data is LIVE and
+    # the broker is reachable. Even then, expired-contract tokens are usually
+    # absent from today's instrument dump, so per-day fallbacks to MODELLED
+    # are expected and reported, never hidden.
+    warnings: list = []
+    option_data = None
+    if p["option_price_source"] != "modelled" and data_source == "LIVE":
+        option_data = get_option_data(cfg)
+    if p["option_price_source"] == "kite" and option_data is None:
+        warnings.append(
+            "option_price_source='kite' requested but real option data is unavailable "
+            "(broker not connected or underlying data not LIVE); modelled premiums used "
+            "and labelled per trade."
+        )
 
     # ---- simulate ----
     trades: list = []
@@ -541,7 +648,7 @@ def run_backtest(params: dict) -> dict:
         days_eligible += 1
         equity, in_pos = _simulate_day(
             day=day, day_df=day_df, day_idx=day_idx, meta=meta, p=p,
-            trades=trades, equity=equity,
+            trades=trades, equity=equity, option_data=option_data,
         )
         if in_pos:
             days_in_position += 1
@@ -570,6 +677,25 @@ def run_backtest(params: dict) -> dict:
 
     heatmaps = _compute_heatmaps(trades, p["capital"])
     regime_break = _compute_regime_breakdown(trades, equity, p["capital"])
+
+    # ---- honesty layer: cost + premium-source accounting ----
+    total_charges = sum((t["charges"] or {}).get("total", 0.0) for t in trades)
+    gross_pnl_total = sum(t["gross_pnl"] for t in trades)
+    src_counts: dict = {}
+    for t in trades:
+        src_counts[t["option_price_source"]] = src_counts.get(t["option_price_source"], 0) + 1
+    if src_counts.get("MODELLED") or src_counts.get("MIXED"):
+        warnings.append(
+            f"{src_counts.get('MODELLED', 0) + src_counts.get('MIXED', 0)} of {len(trades)} trades "
+            "used modelled option premiums (crude intrinsic+extrinsic formula: no real time decay, "
+            "spread or quote depth). Treat their P&L as approximate."
+        )
+    if data_source == "SYNTHETIC":
+        warnings.append(
+            "Underlying candles are SYNTHETIC (Kite not connected): the generator's regime mix is "
+            "friendly to breakout strategies, so absolute win rates here are optimistic by construction. "
+            "Use this to compare parameter sets, not to estimate real returns."
+        )
 
     regime_ribbon = [
         {"idx": i, "regime": day_meta[d]["regime"], "vix": round(day_meta[d]["vix"], 2)}
@@ -651,4 +777,17 @@ def run_backtest(params: dict) -> dict:
         # ---- data provenance ----
         "data_source": data_source,
         "anchor_meta": p["anchor_meta"],
+        # ---- honesty layer ----
+        "costs": {
+            "include_costs": p["include_costs"],
+            "slippage_pct": p["slippage_pct"],
+            "brokerage_per_order": p["brokerage_per_order"],
+            "total_charges": round(total_charges, 2),
+            "gross_pnl": round(gross_pnl_total, 2),
+            "net_pnl": round(equity - p["capital"], 2),
+            "assumptions": describe_assumptions(p["slippage_pct"], p["brokerage_per_order"]),
+        },
+        "option_price_source": src_counts,
+        "breakout_reference": "opening_range" if p["use_opening_range"] else "prev_candle",
+        "warnings": warnings,
     }

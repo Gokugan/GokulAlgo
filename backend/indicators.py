@@ -47,6 +47,32 @@ def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return adx_val.fillna(0)
 
 
+def add_opening_range(df: pd.DataFrame, minutes: int = 15) -> pd.DataFrame:
+    """Add or_high / or_low columns: the real opening range of each session,
+    defined as the high/low of the first `minutes` of trading from 09:15 IST.
+
+    Every candle AFTER the opening range carries that day's completed range.
+    Candles inside the range itself get NaN - the range is not complete yet,
+    so a breakout cannot be evaluated against it.
+    """
+    out = df.copy()
+    if not isinstance(out.index, pd.DatetimeIndex) or len(out) == 0:
+        out["or_high"] = np.nan
+        out["or_low"] = np.nan
+        return out
+    or_end_minutes = 9 * 60 + 15 + int(minutes)  # 09:15 + range length
+    in_range = (out.index.hour * 60 + out.index.minute) < or_end_minutes
+    day = out.index.normalize()
+    ranged_high = out["high"].where(pd.Series(in_range, index=out.index))
+    ranged_low = out["low"].where(pd.Series(in_range, index=out.index))
+    or_high = ranged_high.groupby(day).transform("max")
+    or_low = ranged_low.groupby(day).transform("min")
+    # hide the range from candles that are still inside it
+    out["or_high"] = or_high.where(~pd.Series(in_range, index=out.index))
+    out["or_low"] = or_low.where(~pd.Series(in_range, index=out.index))
+    return out
+
+
 def add_indicators(df: pd.DataFrame, ema_period: int = 20, adx_period: int = 14) -> pd.DataFrame:
     out = df.copy()
     out["ema20"] = ema(out["close"], ema_period)
